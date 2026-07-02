@@ -1,0 +1,33 @@
+projekt:
+  name: beispiel-homeoffice
+  beschreibung: "Mini-Beispielprojekt: 20 fiktive Beiträge zum Thema Homeoffice"
+import:
+  importer: generic_csv
+  params:
+    datei: examples/beispiel_daten.csv
+    spalten: {id: id, text: text, datum: datum, meta: [quelle]}
+segmentierung:
+  strategie: ganzer_text
+relevanzfilter:
+  aktiv: false
+modelle:
+  - name: mistral-lokal
+    provider: ollama
+    modell_id: mistral-small
+    temperature: 0.0
+  # Zweites Modell ergänzen (z. B. Uni-API), um Alpha zwischen Modellen zu messen:
+  # - name: uni-modell
+  #   provider: openai_compatible
+  #   base_url: https://ki.example-uni.de/api/v1
+  #   modell_id: llama-3.3-70b
+  #   key_env: UNI_API_KEY
+  #   temperature: 0.0
+codierung:
+  wiederholungen: 1
+  dokument_kontext: false
+pruefung:
+  stichprobe_prozent: 25
+  dissens_faelle_einschliessen: true
+  blind: true
+auswertung:
+  zeiteinheit: keine
