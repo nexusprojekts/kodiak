@@ -8,13 +8,13 @@
 
 ## Arbeitsstand (bei jedem Milestone-Abschluss aktualisieren)
 
-- [ ] M1 — Kern ohne UI (db, config, generic_csv, Segmentierung, Codierung, Alpha, Export, CLI)
+- [x] M1 — Kern ohne UI (db, config, generic_csv, Segmentierung, Codierung, Alpha, Export, CLI) — 2026-07-02
 - [ ] M2 — Streamlit-UI (Onboarding-Wizard, Dashboard, Verbindungstests)
 - [ ] M3 — Blindcodierungs-UI, HTML-Reports, Pilotmodus
 - [ ] M4 — bundestag_opendata-Importer, Relevanzfilter, Zeitaggregation, Methodenbericht
 - [ ] M5 — Tests, Kostenschätzung, weitere Importer, README mit Screenshots, Lizenz
 
-Aktueller Stand: **Scaffold** — Struktur, Plan, Beispiele und Stubs vorhanden, noch keine Implementierung.
+Aktueller Stand: **M1 abgeschlossen** — kompletter Kern-Workflow per CLI nutzbar (import → segment → code → review → analyze), 209 Tests grün, End-to-End-Lauf mit Mock-LLM auf `examples/` erzeugt alle M1-Outputs. Interface-Contract inkl. Review-Nachträgen: `docs/dev/M1_CONTRACT.md`. Als Nächstes: M2.
 
 ## Konventionen
 
@@ -55,3 +55,11 @@ Ein Milestone ist fertig, wenn die zugehörigen Akzeptanzkriterien aus Plan §15
 ## Entscheidungen (Log)
 
 - 2026-07-02: Scaffold erstellt; Stack festgelegt (Streamlit, LiteLLM, SQLite, krippendorff, pydantic, Jinja2) — Begründung im Plan §3.
+- 2026-07-02 (M1): CLI mit stdlib `argparse` (kein typer/click — keine neue Abhängigkeit).
+- 2026-07-02 (M1): Parquet-Export auf M5 verschoben (kein pyarrow in requirements; Plan §13 nennt für M1 nur CSV).
+- 2026-07-02 (M1): `review` in M1 als CSV-Workflow (Stichprobe → `pruefliste.csv` mit `stratum`-Spalte, Import ausgefüllter Listen, `--ersetzen` für Korrekturen); Blindcodierungs-UI folgt in M3. Berichtbar/diagnostisch läuft über die `stratum`-Spalte, keine Schema-Änderung.
+- 2026-07-02 (M1): Provider-/Netzwerkfehler erzeugen **keine** `valid=false`-Zeilen — der Modell-Lauf pausiert (`runs.status='error'`, deutsche Meldung, Exit 1), Resume füllt die Lücken (Plan §10). Nur Inhaltsfehler (JSON/Wert/Beleg) werden als `valid=false` persistiert.
+- 2026-07-02 (M1): `code --mock` codiert unter separater Coder-Identität `<name> (mock)` — Mock-Daten können echte Läufe nie kontaminieren.
+- 2026-07-02 (M1): `analyze` löst die Prompt-Version über den Hash des aktiven Codebuchs auf (Fallback: neueste Version, mit Warnung) — wichtig nach Codebuch-Revert.
+- 2026-07-02 (M1): Stichprobenziehung mit Largest-Remainder-Verfahren über die Strata (globales Kontingent `round(N·%/100)`, min. 1) — verhindert Kollaps kleiner Monats-Strata.
+- 2026-07-02 (M1): Details und weitere verbindliche Nachträge in `docs/dev/M1_CONTRACT.md` §6.
