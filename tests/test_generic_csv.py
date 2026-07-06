@@ -183,7 +183,7 @@ def test_utf8_umlauts_roundtrip(tmp_path: Path):
 
 
 # --------------------------------------------------------------------------- #
-# Parameter and file validation (German ImportFehler)                          #
+# Parameter and file validation (localized ImportFehler; EN by default)        #
 # --------------------------------------------------------------------------- #
 
 def test_missing_datei_raises():
@@ -239,4 +239,7 @@ def test_missing_file_raises(tmp_path: Path):
     params = {"datei": str(tmp_path / "nope.csv"), "spalten": {"id": "id", "text": "text"}}
     with pytest.raises(ImportFehler) as exc:
         list(imp.load(params, project_dir=tmp_path))
-    assert "nope.csv" in str(exc.value)
+    msg = str(exc.value)
+    assert "nope.csv" in msg
+    # Message is localized (EN by default in tests): distinct from the German text.
+    assert "not found" in msg

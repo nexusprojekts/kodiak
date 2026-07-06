@@ -7,7 +7,8 @@ import types
 
 import pytest
 
-from kodiak.db import Database, DatenbankFehler
+from kodiak.db import SCHEMA_SQL, Database, DatenbankFehler
+from kodiak.i18n import t
 
 
 def _seg(position: int, char_start: int, char_end: int, text: str):
@@ -465,7 +466,319 @@ def test_codings_for_reliability(db):
     assert {int(r["segment_id"]) for r in restricted} == {s1}
 
 
+# ------------------------------------------------ M2 dashboard read helpers ---
+def test_count_codings_filters(db):
+    pv = _prepare_pv(db)
+    pv2 = db.get_or_create_prompt_version(
+        hash="h2", template_text="T", codebook_yaml="Y"
+    )
+    coder = db.get_or_create_coder(type="llm", name="m")
+    run = db.create_run(coder_id=coder, prompt_version_id=pv)
+    doc = db.insert_document(source_id="d", title=None, date=None, text="ab", meta={})
+    (seg,) = db.insert_segments(doc, [_seg(0, 0, 2, "ab")])
+    _insert(db, seg, coder, pv, run, "v1", valid=True)
+    _insert(db, seg, coder, pv, run, "v2", valid=False)
+    _insert(db, seg, coder, pv, run, "v3", valid=True)
+    _insert(db, seg, coder, pv2, run, "v1", valid=True)  # different pv
+
+    assert db.count_codings() == 4
+    assert db.count_codings(prompt_version_id=pv) == 3
+    assert db.count_codings(prompt_version_id=pv, valid=True) == 2
+    assert db.count_codings(prompt_version_id=pv, valid=False) == 1
+    assert db.count_codings(valid=True) == 3
+    assert db.count_codings(prompt_version_id=pv2) == 1
+    # empty db (fresh pv with no codings) -> 0, never raises
+    pv3 = db.get_or_create_prompt_version(hash="h3", template_text="T", codebook_yaml="Y")
+    assert db.count_codings(prompt_version_id=pv3) == 0
+
+
+def test_list_runs_join_and_ordering(db):
+    pv = _prepare_pv(db)
+    c1 = db.get_or_create_coder(type="llm", name="alpha", provider="mock", model="m")
+    c2 = db.get_or_create_coder(type="human", name="mensch")
+    r1 = db.create_run(coder_id=c1, prompt_version_id=pv)
+    r2 = db.create_run(coder_id=c2, prompt_version_id=pv)
+    r3 = db.create_run(coder_id=c1, prompt_version_id=pv)
+
+    runs = db.list_runs()
+    # newest first (ORDER BY runs.id DESC)
+    assert [r["id"] for r in runs] == [r3, r2, r1]
+    # join columns present + full runs.* row
+    top = runs[0]
+    assert top["coder_name"] == "alpha"
+    assert top["coder_type"] == "llm"
+    assert top["status"] == "running"
+    assert top["prompt_version_id"] == pv
+    assert top["started_at"] is not None
+
+    # the human run carries its own coder metadata
+    human_run = next(r for r in runs if r["id"] == r2)
+    assert human_run["coder_name"] == "mensch"
+    assert human_run["coder_type"] == "human"
+
+    # limit returns only the newest N
+    assert [r["id"] for r in db.list_runs(limit=2)] == [r3, r2]
+    assert db.list_runs(limit=0) == []
+
+
+def test_coding_stats_by_coder_aggregation(db):
+    pv = _prepare_pv(db)
+    pv2 = db.get_or_create_prompt_version(
+        hash="h2", template_text="T", codebook_yaml="Y"
+    )
+    llm = db.get_or_create_coder(type="llm", name="zeta", provider="mock", model="m")
+    human = db.get_or_create_coder(type="human", name="anna")
+    db.get_or_create_coder(type="llm", name="idle")  # never codes anything
+    run = db.create_run(coder_id=llm, prompt_version_id=pv)
+    doc = db.insert_document(source_id="d", title=None, date=None, text="abcd", meta={})
+    (s1,) = db.insert_segments(doc, [_seg(0, 0, 2, "ab")])
+    (s2,) = db.insert_segments(doc, [_seg(1, 2, 4, "cd")])
+
+    # zeta (llm): 2 valid + 1 invalid on pv
+    _insert(db, s1, llm, pv, run, "v1", valid=True)
+    _insert(db, s2, llm, pv, run, "v1", valid=True)
+    _insert(db, s1, llm, pv, run, "v2", valid=False)
+    # anna (human): 1 valid on pv
+    _insert(db, s1, human, pv, run, "v1", valid=True)
+    # zeta on a different pv (excluded when filtering to pv)
+    _insert(db, s1, llm, pv2, run, "v1", valid=True)
+
+    stats = db.coding_stats_by_coder(prompt_version_id=pv)
+    # ORDER BY name -> anna, zeta; idle has no codings so it is absent
+    assert [r["name"] for r in stats] == ["anna", "zeta"]
+    by_name = {r["name"]: r for r in stats}
+    assert by_name["zeta"]["coder_id"] == llm
+    assert by_name["zeta"]["type"] == "llm"
+    assert by_name["zeta"]["n_valid"] == 2
+    assert by_name["zeta"]["n_invalid"] == 1
+    assert by_name["anna"]["type"] == "human"
+    assert by_name["anna"]["n_valid"] == 1
+    assert by_name["anna"]["n_invalid"] == 0
+
+    # without the pv filter, zeta's pv2 coding is counted too
+    all_stats = {r["name"]: r for r in db.coding_stats_by_coder()}
+    assert all_stats["zeta"]["n_valid"] == 3
+    assert "idle" not in all_stats  # coders without codings never appear
+
+
 def test_row_factory_is_row(db):
     db.insert_document(source_id="d", title=None, date=None, text="x", meta={})
     row = next(db.iter_documents())
     assert isinstance(row, sqlite3.Row)
+
+
+# ------------------------------------------------------------- M3 notizen ----
+def _seg_and_coder(db, *, ctype="human", cname="mensch"):
+    """A real segment + coder id pair (notizen have FKs to both)."""
+    doc = db.insert_document(source_id="d", title=None, date=None, text="abcdef", meta={})
+    (seg,) = db.insert_segments(doc, [_seg(0, 0, 6, "abcdef")])
+    coder = db.get_or_create_coder(type=ctype, name=cname)
+    return seg, coder
+
+
+def test_add_and_list_notizen_filters_and_order(db):
+    doc = db.insert_document(source_id="d", title=None, date=None, text="abcdef", meta={})
+    s1, s2 = db.insert_segments(doc, [_seg(0, 0, 3, "abc"), _seg(1, 3, 6, "def")])
+    c1 = db.get_or_create_coder(type="human", name="a")
+    c2 = db.get_or_create_coder(type="human", name="b")
+
+    n1 = db.add_notiz(segment_id=s1, coder_id=c1, typ="unsicher")
+    n2 = db.add_notiz(segment_id=s1, coder_id=c1, typ="fund", text="siehe X")
+    n3 = db.add_notiz(segment_id=s2, coder_id=c2, typ="fund")
+    assert n1 < n2 < n3
+
+    # no filter -> newest first (ORDER BY id DESC)
+    assert [r["id"] for r in db.list_notizen()] == [n3, n2, n1]
+    # each filter narrows correctly
+    assert {r["id"] for r in db.list_notizen(segment_id=s1)} == {n1, n2}
+    assert {r["id"] for r in db.list_notizen(coder_id=c2)} == {n3}
+    assert {r["id"] for r in db.list_notizen(typ="fund")} == {n2, n3}
+    # AND-combined filters
+    assert [r["id"] for r in db.list_notizen(segment_id=s1, typ="fund")] == [n2]
+    # default text is empty, supplied text is stored
+    assert db.list_notizen(typ="unsicher")[0]["text"] == ""
+    assert db.list_notizen(segment_id=s1, typ="fund")[0]["text"] == "siehe X"
+
+
+def test_delete_notiz_true_then_false(db):
+    seg, coder = _seg_and_coder(db)
+    nid = db.add_notiz(segment_id=seg, coder_id=coder, typ="unsicher")
+    assert db.delete_notiz(nid) is True
+    assert db.list_notizen() == []
+    # deleting again / an unknown id -> False, nothing changes
+    assert db.delete_notiz(nid) is False
+    assert db.delete_notiz(999999) is False
+
+
+def test_add_notiz_invalid_typ_raises_localized(db):
+    seg, coder = _seg_and_coder(db)
+    with pytest.raises(DatenbankFehler) as ei:
+        db.add_notiz(segment_id=seg, coder_id=coder, typ="bogus")
+    # compare against the catalog function, never a literal (key added in parallel)
+    assert str(ei.value) == t("error.db.notiz_typ", typ="bogus")
+    # the invalid insert never reached the table
+    assert db.list_notizen() == []
+
+
+def test_notizen_migration_on_pre_m3_db(tmp_path):
+    # Build a DB file with the PRE-M3 schema (six tables, no notizen).
+    path = tmp_path / "projekt.db"
+    old_ddl = SCHEMA_SQL.split("CREATE TABLE IF NOT EXISTS notizen")[0]
+    raw = sqlite3.connect(str(path))
+    raw.executescript(old_ddl)
+    raw.commit()
+    tables = {
+        r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    assert "codings" in tables and "notizen" not in tables
+    raw.close()
+
+    # Opening + init_schema() must add notizen additively (CREATE TABLE IF NOT EXISTS).
+    db = Database(path)
+    db.init_schema()
+    doc = db.insert_document(source_id="d", title=None, date=None, text="ab", meta={})
+    (seg,) = db.insert_segments(doc, [_seg(0, 0, 2, "ab")])
+    coder = db.get_or_create_coder(type="human", name="m")
+    nid = db.add_notiz(segment_id=seg, coder_id=coder, typ="fund", text="x")
+    assert nid > 0
+    assert [r["id"] for r in db.list_notizen(segment_id=seg)] == [nid]
+    db.close()
+
+
+# ------------------------------------------------- M3 review read/write help ---
+def test_update_rationale_only_matching_rows_returns_count(db):
+    pv = _prepare_pv(db)
+    pv2 = db.get_or_create_prompt_version(hash="h2", template_text="T", codebook_yaml="Y")
+    a = db.get_or_create_coder(type="human", name="a")
+    b = db.get_or_create_coder(type="human", name="b")
+    run = db.create_run(coder_id=a, prompt_version_id=pv)
+    doc = db.insert_document(source_id="d", title=None, date=None, text="abcd", meta={})
+    (s1,) = db.insert_segments(doc, [_seg(0, 0, 2, "ab")])
+    (s2,) = db.insert_segments(doc, [_seg(1, 2, 4, "cd")])
+
+    # matching: coder a, s1, pv, repeat_index=0 -> two variables
+    _insert(db, s1, a, pv, run, "haltung")
+    _insert(db, s1, a, pv, run, "fokus")
+    # non-matching rows
+    _insert(db, s1, a, pv, run, "haltung", repeat_index=1)  # repeat != 0
+    _insert(db, s1, b, pv, run, "haltung")                  # other coder
+    _insert(db, s2, a, pv, run, "haltung")                  # other segment
+    _insert(db, s1, a, pv2, run, "haltung")                 # other pv
+
+    n = db.update_rationale(
+        segment_id=s1, coder_id=a, prompt_version_id=pv, rationale="Kommentar"
+    )
+    assert n == 2
+
+    def rationale(seg, coder, pv_, var, repeat=0):
+        row = next(
+            r
+            for r in db.iter_codings(prompt_version_id=pv_)
+            if int(r["segment_id"]) == seg
+            and int(r["coder_id"]) == coder
+            and r["variable"] == var
+            and int(r["repeat_index"]) == repeat
+        )
+        return row["rationale"]
+
+    assert rationale(s1, a, pv, "haltung") == "Kommentar"
+    assert rationale(s1, a, pv, "fokus") == "Kommentar"
+    # every non-matching row keeps the _insert default "weil"
+    assert rationale(s1, a, pv, "haltung", repeat=1) == "weil"
+    assert rationale(s1, b, pv, "haltung") == "weil"
+    assert rationale(s2, a, pv, "haltung") == "weil"
+    assert rationale(s1, a, pv2, "haltung") == "weil"
+
+    # rationale can be cleared to NULL; still returns the matched-row count
+    assert (
+        db.update_rationale(
+            segment_id=s1, coder_id=a, prompt_version_id=pv, rationale=None
+        )
+        == 2
+    )
+    assert rationale(s1, a, pv, "haltung") is None
+
+
+def test_codings_by_coder_validity_and_order(db):
+    pv = _prepare_pv(db)
+    a = db.get_or_create_coder(type="human", name="a")
+    b = db.get_or_create_coder(type="llm", name="b")
+    run = db.create_run(coder_id=a, prompt_version_id=pv)
+    doc = db.insert_document(source_id="d", title=None, date=None, text="abcd", meta={})
+    (s1,) = db.insert_segments(doc, [_seg(0, 0, 2, "ab")])
+    (s2,) = db.insert_segments(doc, [_seg(1, 2, 4, "cd")])
+
+    # coder a: valid + invalid + a repeat_index=1 row (excluded)
+    _insert(db, s1, a, pv, run, "haltung", valid=True)
+    _insert(db, s1, a, pv, run, "fokus", valid=False)
+    _insert(db, s2, a, pv, run, "haltung", valid=True)
+    _insert(db, s1, a, pv, run, "haltung", repeat_index=1)  # excluded
+    # coder b: excluded (different coder)
+    _insert(db, s1, b, pv, run, "haltung", valid=True)
+
+    rows = db.codings_by_coder(coder_id=a, prompt_version_id=pv)
+    # only a's repeat_index=0 rows, valid AND invalid, ordered by id (insertion order)
+    assert [
+        (int(r["segment_id"]), r["variable"], int(r["valid"])) for r in rows
+    ] == [(s1, "haltung", 1), (s1, "fokus", 0), (s2, "haltung", 1)]
+    # plain codings columns are present
+    assert {
+        "segment_id",
+        "coder_id",
+        "variable",
+        "value",
+        "valid",
+        "repeat_index",
+    } <= set(rows[0].keys())
+
+
+def test_codings_for_document_join_columns_and_order(db):
+    pv = _prepare_pv(db)
+    llm = db.get_or_create_coder(type="llm", name="zeta")
+    human = db.get_or_create_coder(type="human", name="anna")
+    run = db.create_run(coder_id=llm, prompt_version_id=pv)
+    doc1 = db.insert_document(
+        source_id="doc1", title="D1", date=None, text="abcdef", meta={}
+    )
+    s1, s2 = db.insert_segments(doc1, [_seg(0, 0, 3, "abc"), _seg(1, 3, 6, "def")])
+    doc2 = db.insert_document(source_id="doc2", title="D2", date=None, text="gh", meta={})
+    (s3,) = db.insert_segments(doc2, [_seg(0, 0, 2, "gh")])
+
+    # doc1 codings (both coders, valid + invalid, plus a repeat row)
+    _insert(db, s2, llm, pv, run, "haltung", valid=True)     # position 1
+    _insert(db, s1, human, pv, run, "haltung", valid=True)   # position 0, anna
+    _insert(db, s1, llm, pv, run, "haltung", valid=False)    # position 0, zeta, invalid
+    _insert(db, s1, llm, pv, run, "fokus", valid=True)       # position 0, zeta
+    _insert(db, s1, llm, pv, run, "haltung", repeat_index=1)  # excluded (repeat)
+    # doc2 coding excluded (other document)
+    _insert(db, s3, llm, pv, run, "haltung", valid=True)
+
+    rows = db.codings_for_document(document_id=doc1, prompt_version_id=pv)
+    # ORDER BY position, coder_name, variable ; valid AND invalid included
+    assert [
+        (int(r["position"]), r["coder_name"], r["variable"], int(r["valid"]))
+        for r in rows
+    ] == [
+        (0, "anna", "haltung", 1),
+        (0, "zeta", "fokus", 1),
+        (0, "zeta", "haltung", 0),
+        (1, "zeta", "haltung", 1),
+    ]
+    # joined columns present alongside the codings columns
+    assert {
+        "segment_text",
+        "coder_name",
+        "coder_type",
+        "position",
+        "char_start",
+        "char_end",
+        "segment_id",
+        "coder_id",
+        "variable",
+        "value",
+        "valid",
+    } <= set(rows[0].keys())
+    anna_row = rows[0]
+    assert anna_row["coder_type"] == "human"
+    assert anna_row["segment_text"] == "abc"
+    assert anna_row["char_start"] == 0 and anna_row["char_end"] == 3

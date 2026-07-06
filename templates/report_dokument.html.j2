@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="{{ get_language() }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ header.title }}</title>
+<style>
+  :root { color-scheme: light; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
+      Arial, sans-serif;
+    line-height: 1.5; color: #1a1a1a; background: #ffffff;
+    margin: 0; padding: 1.5rem; max-width: 60rem;
+  }
+  h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1.2rem; margin: 2rem 0 .5rem; border-bottom: 1px solid #ddd; }
+  h3 { font-size: 1rem; margin: 1.25rem 0 .25rem; }
+  a { color: #2a5db0; }
+  .meta { color: #555; font-size: .85rem; margin: 0 0 1rem; }
+  .controls { display: flex; gap: 1.5rem; flex-wrap: wrap; margin: 1rem 0; }
+  .controls label { font-size: .9rem; font-weight: 600; }
+  select { font: inherit; padding: .2rem .4rem; margin-left: .4rem; }
+  .doc {
+    white-space: pre-wrap; word-wrap: break-word; border: 1px solid #e0e0e0;
+    border-radius: 6px; padding: 1rem; background: #fafafa; font-size: .95rem;
+  }
+  .segment { border-radius: 3px; padding: 0 1px; transition: background .1s; }
+  .legend { margin: 1rem 0; font-size: .85rem; }
+  .legend-var { margin: .35rem 0; }
+  .legend-varname { font-weight: 600; margin-right: .5rem; }
+  .chip { display: inline-flex; align-items: center; margin-right: .9rem; }
+  .swatch {
+    display: inline-block; width: .8rem; height: .8rem; border-radius: 2px;
+    margin-right: .3rem; border: 1px solid rgba(0,0,0,.2);
+  }
+  .seg-detail { border-top: 1px solid #eee; padding-top: .5rem; margin-top: .5rem; }
+  .coding { margin: .4rem 0; font-size: .9rem; }
+  .coding.invalid { color: #7a1f1f; }
+  .coder { font-weight: 600; }
+  .var { font-style: italic; }
+  .badge {
+    background: #c0392b; color: #fff; border-radius: 3px; padding: 0 .35rem;
+    font-size: .75rem; margin-left: .4rem;
+  }
+  .reason { color: #7a1f1f; }
+  .quotes, .rationale { margin: .2rem 0 .2rem 1rem; }
+  mark { background: #fff3a3; padding: 0 .15rem; }
+  footer { margin-top: 2.5rem; color: #666; font-size: .8rem; border-top: 1px solid #ddd; padding-top: .75rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{ header.title }}</h1>
+  <p class="meta">
+    {{ t("report.titel_dokument") }} ·
+    {{ header.date_display }} ·
+    {{ t("report.quelle") }}: {{ header.source_id }} ·
+    {{ t("report.projekt") }}: {{ header.project }} ·
+    {{ t("report.prompt_version") }}: {{ header.pv_hash8 }} ·
+    {{ t("report.erstellt") }}: {{ header.timestamp }}
+  </p>
+</header>
+
+<div class="controls">
+  <label>{{ t("report.coder_auswahl") }}
+    <select id="coder">
+      {% for c in coders %}
+      <option value="{{ c.id }}">{{ c.label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>{{ t("report.variable_auswahl") }}
+    <select id="variable">
+      {% for v in variables %}
+      <option value="{{ v.name }}">{{ v.label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+</div>
+
+<div class="doc">{% for part in text_parts %}{% if part.kind == "text" %}{{ part.text }}{% else %}<span class="segment" id="seg-{{ part.position }}"{% for cid, vname, bg in part.attrs %} data-k-{{ cid }}-{{ vname }}="{{ bg }}"{% endfor %}>{{ part.text }}</span>{% endif %}{% endfor %}</div>
+
+<div class="legend">
+  <strong>{{ t("report.legende") }}</strong>
+  {% for l in legend %}
+  <div class="legend-var">
+    <span class="legend-varname">{{ l.variable }}</span>
+    {% for cat in l.categories %}
+    <span class="chip"><span class="swatch" style="background: {{ cat.color7 }}"></span>{{ cat.label }}</span>
+    {% endfor %}
+  </div>
+  {% endfor %}
+</div>
+
+<h2>{{ t("report.codierungen_titel") }}</h2>
+{% for seg in details %}
+<div class="seg-detail">
+  <h3><a href="#seg-{{ seg.position }}">{{ t("report.segment", position=seg.position) }}</a></h3>
+  {% for c in seg.codings %}
+  <div class="coding {{ 'invalid' if not c.valid else '' }}">
+    <span class="coder">{{ c.coder_name }} ({{ c.coder_typ }})</span> ·
+    <span class="var">{{ c.variable }}</span>:
+    <span class="val">{{ c.value_label }}</span>
+    {% if not c.valid %}
+    <span class="badge">{{ t("report.invalid_badge") }}</span>
+    {% if c.error %}<span class="reason">{{ t("report.invalid_grund") }}: {{ c.error }}</span>{% endif %}
+    {% endif %}
+    {% if c.quotes %}
+    <div class="quotes">{{ t("report.beleg") }}: {% for q in c.quotes %}<mark>{{ q }}</mark>{% if not loop.last %} {% endif %}{% endfor %}</div>
+    {% endif %}
+    {% if c.rationale %}
+    <div class="rationale">{{ t("report.begruendung") }}: {{ c.rationale }}</div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endfor %}
+
+<footer>
+  <p>{{ t("report.blind_hinweis") }}</p>
+  <p>{{ t("report.erklaerung") }}</p>
+</footer>
+
+<script>
+(function () {
+  var coderSel = document.getElementById("coder");
+  var varSel = document.getElementById("variable");
+  var spans = document.getElementsByClassName("segment");
+  function apply() {
+    var attr = "data-k-" + coderSel.value + "-" + varSel.value;
+    for (var i = 0; i < spans.length; i++) {
+      var col = spans[i].getAttribute(attr);
+      spans[i].style.background = col ? col : "";
+    }
+  }
+  coderSel.addEventListener("change", apply);
+  varSel.addEventListener("change", apply);
+  apply();
+})();
+</script>
+</body>
+</html>

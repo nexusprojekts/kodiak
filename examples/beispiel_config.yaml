@@ -1,3 +1,4 @@
+sprache: en  # en | de
 projekt:
   name: beispiel-homeoffice
   beschreibung: "Mini-Beispielprojekt: 20 fiktive Beiträge zum Thema Homeoffice"
@@ -27,6 +28,7 @@ codierung:
   dokument_kontext: false
 pruefung:
   stichprobe_prozent: 25
+  stichprobe_min_n: 5   # gezogen wird das Maximum aus Prozent- und Absolutvorgabe
   dissens_faelle_einschliessen: true
   blind: true
 auswertung:

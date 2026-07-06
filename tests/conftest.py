@@ -14,3 +14,20 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+
+import pytest  # noqa: E402  (import after the sys.path bootstrap above)
+
+from kodiak import i18n  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _reset_language():
+    """Reset the i18n catalog to the default language around every test.
+
+    Tests run with the EN default (M2_CONTRACT §0). A test that switches the
+    language (via ``main`` reading ``config.sprache`` or an explicit
+    ``set_language``) must not leak that choice into the next test.
+    """
+    i18n.set_language("en")
+    yield
+    i18n.set_language("en")

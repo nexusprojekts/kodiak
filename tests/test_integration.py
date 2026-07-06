@@ -24,10 +24,11 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
-from kodiak import cli
+from kodiak import cli, i18n, workflow
 from kodiak.coding import quote_in_segment
 from kodiak.config import load_codebuch, project_paths, read_codebuch_raw
 from kodiak.db import Database
+from kodiak.i18n import t
 from kodiak.prompts import prompt_version_hash, render_template_text
 from kodiak.reliability import reliability_report
 
@@ -322,20 +323,20 @@ def test_f5_stratified_sample_largest_remainder():
             dated.append({"id": sid, "date": f"2024-{month:02d}-05"})
             sid += 1
     # 25% of 24 == 6 — per-stratum banker's rounding used to collapse this to 1.
-    assert len(cli._stratified_sample(dated, 25.0, random.Random(12345))) == 6
+    assert len(workflow._stratified_sample(dated, 25.0, random.Random(12345))) == 6
 
     # A date-less corpus (single stratum) must behave identically (same k_total).
     undated = [{"id": s["id"], "date": None} for s in dated]
-    assert len(cli._stratified_sample(undated, 25.0, random.Random(12345))) == 6
+    assert len(workflow._stratified_sample(undated, 25.0, random.Random(12345))) == 6
 
     # Property: total sample size == round(N*pct/100) regardless of partitioning.
     for pct in (10.0, 25.0, 50.0, 75.0):
         expected = round(24 * pct / 100.0)
-        assert len(cli._stratified_sample(dated, pct, random.Random(1))) == expected
-        assert len(cli._stratified_sample(undated, pct, random.Random(1))) == expected
+        assert len(workflow._stratified_sample(dated, pct, random.Random(1))) == expected
+        assert len(workflow._stratified_sample(undated, pct, random.Random(1))) == expected
 
     # No unit is drawn twice within a stratum.
-    ids = [s["id"] for s in cli._stratified_sample(dated, 50.0, random.Random(7))]
+    ids = [s["id"] for s in workflow._stratified_sample(dated, 50.0, random.Random(7))]
     assert len(ids) == len(set(ids))
 
 
@@ -368,9 +369,9 @@ def test_f2_dissens_only_human_not_reportable(tmp_path, capsys):
     err = capsys.readouterr().err
     rel = _load_rel(root)
 
-    # F2: no reportable human-vs-LLM block, plus a German explanation.
+    # F2: no reportable human-vs-LLM block, plus an explanation on stderr.
     assert "reportable_human_vs_llm" not in rel
-    assert "Zufallsstichproben-Codierungen" in err
+    assert t("cli.analyze.warn_no_random_sample") in err
     # F8: the LLM-only block is honestly labelled as the full corpus.
     assert rel["reportable_llm"]["segment_set"] == "gesamter_korpus"
     assert rel["reportable_llm"]["n_segmente"] == 10
@@ -432,7 +433,7 @@ def test_f3_reimport_honest_count_and_ersetzen(tmp_path, capsys):
         cli.main(["review", *proj, "--import-datei", str(filled), "--codierer", "anna"])
         == 0
     )
-    assert "übersprungen" not in capsys.readouterr().out
+    assert "skipped" not in capsys.readouterr().out
 
     # Re-import unchanged: all rows already present -> honestly reported as skipped.
     assert (
@@ -440,7 +441,7 @@ def test_f3_reimport_honest_count_and_ersetzen(tmp_path, capsys):
         == 0
     )
     out2 = capsys.readouterr().out
-    assert "übersprungen" in out2 and "--ersetzen" in out2
+    assert "skipped" in out2 and "--ersetzen" in out2
 
     # Correct one value + --ersetzen: the correction actually lands.
     seg_fix = int(pl.iloc[0]["segment_id"])
@@ -617,7 +618,7 @@ def test_f9_human_codings_only_under_older_pv(tmp_path, capsys):
 
     # Human coder exists but not for the analyzed pv -> block skipped + warning.
     assert "reportable_human_vs_llm" not in rel
-    assert "frühere" in err or "Codebuch-Version" in err
+    assert t("cli.analyze.warn_human_old_version") in err
 
 
 # --------------------------------------------------------------------------- #
@@ -636,7 +637,10 @@ def test_f1_provider_failure_surfaces_on_console(tmp_path, capsys, monkeypatch):
                 "tokens": 0,
                 "kosten_eur": 0.0,
                 "n_provider_fehler": 2,
-                "fehler": "Verbindung zu Ollama fehlgeschlagen. Läuft der Ollama-Dienst?",
+                "fehler": t(
+                    "error.coding.ollama_unreachable",
+                    exc="curl: (7) connection refused",
+                ),
             },
             "model-b": {
                 "n_ok": 6,
@@ -648,9 +652,203 @@ def test_f1_provider_failure_surfaces_on_console(tmp_path, capsys, monkeypatch):
             },
         }
 
-    monkeypatch.setattr(cli, "run_coding", _fake_run_coding)
+    # cmd_code delegates to workflow.run_code, which calls run_coding; patch the
+    # name workflow resolves so the paused stats surface on the console.
+    monkeypatch.setattr(workflow, "run_coding", _fake_run_coding)
     assert cli.main(["code", *proj]) == 1
     captured = capsys.readouterr()
-    assert "pausiert" in captured.err
+    assert "paused" in captured.err  # EN default rendering of cli.code.paused
     assert "Ollama" in captured.err
     assert "model-b" not in captured.err  # healthy model raises no warning
+
+
+# --------------------------------------------------------------------------- #
+# AC#13 — a project with sprache: de renders CLI output in German
+# --------------------------------------------------------------------------- #
+def test_sprache_de_renders_german_output(tmp_path, capsys):
+    root = _build_project(tmp_path)
+    # Switch the project language to German (EN stays the process-wide default).
+    cfg = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+    cfg["sprache"] = "de"
+    (root / "config.yaml").write_text(
+        yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    proj = ["--projekt", str(root)]
+
+    assert cli.main(["import", *proj]) == 0
+    out = capsys.readouterr().out
+
+    # cmd_import set_language(config.sprache) -> the result line renders in German.
+    i18n.set_language("de")
+    expected_de = t("cli.import.result", n_new=20, n_skip=0)
+    i18n.set_language("en")
+    assert expected_de in out
+    assert expected_de != t("cli.import.result", n_new=20, n_skip=0)  # EN differs
+
+
+# --------------------------------------------------------------------------- #
+# M3 — full pilot → review → analyze flow (pilot, order test, confusion, HTML)
+# --------------------------------------------------------------------------- #
+def _build_m3_project(tmp_path: Path) -> Path:
+    """Scratch project (two mock coders) with a pruefung block that exercises M3.
+
+    ``stichprobe_prozent`` is deliberately below ``stichprobe_min_n`` so the
+    review draw demonstrably honours the absolute minimum (5 > round(20*5%)=1).
+    """
+    root = tmp_path / "projekt"
+    (root / "ergebnisse").mkdir(parents=True, exist_ok=True)
+    config = {
+        "projekt": {"name": "m3-e2e"},
+        "import": {
+            "importer": "generic_csv",
+            "params": {
+                "datei": str((EXAMPLES / "beispiel_daten.csv").resolve()),
+                "spalten": {
+                    "id": "id",
+                    "text": "text",
+                    "datum": "datum",
+                    "meta": ["quelle"],
+                },
+            },
+        },
+        "segmentierung": {"strategie": "ganzer_text"},
+        "modelle": [
+            {"name": "mock-a", "provider": "mock"},
+            {"name": "mock-b", "provider": "mock"},
+        ],
+        "codierung": {"wiederholungen": 1},
+        "pruefung": {
+            "stichprobe_prozent": 5,
+            "stichprobe_min_n": 5,
+            "dissens_faelle_einschliessen": True,
+        },
+        "auswertung": {"zeiteinheit": "keine"},
+    }
+    (root / "config.yaml").write_text(
+        yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    (root / "codebuch.yaml").write_text(
+        (EXAMPLES / "beispiel_codebuch.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_m3_e2e_pilot_review_analyze(tmp_path, capsys):
+    root = _build_m3_project(tmp_path)
+    proj = ["--projekt", str(root)]
+    db_path = root / "projekt.db"
+    erg = root / "ergebnisse"
+
+    assert cli.main(["import", *proj]) == 0
+    assert cli.main(["segment", *proj]) == 0
+
+    # --- pilot --mock --reihenfolge-test --n 10 -----------------------------
+    assert cli.main(["pilot", "--mock", "--reihenfolge-test", "--n", "10", *proj]) == 0
+    out = capsys.readouterr().out
+    assert t("cli.pilot.konsistenz_titel") in out  # diagnostic table printed
+    assert (erg / "pilotstichprobe.csv").exists()
+    pilot_csv = pd.read_csv(erg / "pilotstichprobe.csv")
+    assert len(pilot_csv) == 10
+
+    # Two prompt versions: original + permuted (order test).
+    db = Database(db_path)
+    try:
+        active_hash = prompt_version_hash(
+            render_template_text(), read_codebuch_raw(root / "codebuch.yaml")
+        )
+        active_pv = int(
+            db._conn.execute(
+                "SELECT id FROM prompt_versions WHERE hash = ?", (active_hash,)
+            ).fetchone()["id"]
+        )
+        all_pv = [
+            int(r["id"])
+            for r in db._conn.execute("SELECT id FROM prompt_versions").fetchall()
+        ]
+        assert len(all_pv) == 2
+        pv2 = next(p for p in all_pv if p != active_pv)
+        # Pilot coded the 10 sampled segments under each pv.
+        assert db.count_codings(prompt_version_id=active_pv) == 40  # 10 x2 x2
+        assert db.count_codings(prompt_version_id=pv2) == 40
+    finally:
+        db.close()
+
+    # --- code --mock: resume fills the complement under the ACTIVE pv --------
+    assert cli.main(["code", "--mock", *proj]) == 0
+    db = Database(db_path)
+    try:
+        assert db.count_codings(prompt_version_id=active_pv) == 80  # all 20 x2 x2
+        # The permuted order-test codings are untouched (diagnostic only).
+        assert db.count_codings(prompt_version_id=pv2) == 40
+    finally:
+        db.close()
+
+    # --- review: the Prüfliste honours stichprobe_min_n ---------------------
+    assert cli.main(["review", *proj]) == 0
+    pl = pd.read_csv(erg / "pruefliste.csv", dtype=str, keep_default_na=False)
+    assert int((pl["stratum"] == "zufall").sum()) == 5  # min_n dominated
+
+    # --- fill the Prüfliste for two human coders and import -----------------
+    pl["haltung"] = "1"
+    pl["fokus"] = "produktivitaet"
+    filled = root / "filled.csv"
+    pl.to_csv(filled, index=False, encoding="utf-8")
+    for name in ("anna", "bea"):
+        assert (
+            cli.main(
+                ["review", *proj, "--import-datei", str(filled), "--codierer", name]
+            )
+            == 0
+        )
+
+    # --- analyze: JSON + confusion (stdout) + HTML + document reports -------
+    capsys.readouterr()
+    assert cli.main(["analyze", *proj]) == 0
+    out = capsys.readouterr().out
+    assert t("cli.analyze.confusion_titel") in out  # confusion printed
+    rel = _load_rel(root)
+    assert rel["prompt_version_id"] == active_pv  # order-test pv excluded
+    assert (erg / "reliabilitaet.json").exists()
+    assert (erg / "reliabilitaet.html").exists()
+    assert list((erg / "reports").glob("*.html"))  # document reports written
+
+    # --- datensatz quotes are still literal substrings of their segment -----
+    df = pd.read_csv(erg / "datensatz.csv", dtype=str, keep_default_na=False)
+    db = Database(db_path)
+    try:
+        seg_text = {int(s["id"]): s["text"] for s in db.iter_segments()}
+    finally:
+        db.close()
+    for _, row in df.iterrows():
+        segment_text = seg_text[int(row["segment_id"])]
+        for quote in filter(None, str(row["belege"]).split(" || ")):
+            assert quote_in_segment(quote, segment_text)
+
+
+def test_m3_pre_schema_db_gains_notizen_on_open(tmp_path):
+    """A database from a pre-M3 schema gains the notizen table on next open."""
+    root = _build_m3_project(tmp_path)
+    proj = ["--projekt", str(root)]
+    assert cli.main(["import", *proj]) == 0
+    assert cli.main(["segment", *proj]) == 0
+    db_path = root / "projekt.db"
+
+    # Simulate a pre-M3 database: drop the notizen table entirely.
+    db = Database(db_path)
+    db._conn.execute("DROP TABLE IF EXISTS notizen")
+    db._conn.commit()
+    db.close()
+
+    # Reopen: idempotent init_schema (CREATE TABLE IF NOT EXISTS) re-adds it.
+    db = Database(db_path)
+    db.init_schema()
+    try:
+        seg_id = int(next(db.iter_segments())["id"])
+        coder_id = db.get_or_create_coder(type="human", name="x")
+        nid = db.add_notiz(
+            segment_id=seg_id, coder_id=coder_id, typ="unsicher", text="hm"
+        )
+        assert [r["id"] for r in db.list_notizen(segment_id=seg_id)] == [nid]
+    finally:
+        db.close()

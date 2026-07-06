@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="{{ get_language() }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ t("report.titel_reliabilitaet") }}</title>
+<style>
+  :root { color-scheme: light; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
+      Arial, sans-serif;
+    line-height: 1.5; color: #1a1a1a; background: #ffffff;
+    margin: 0; padding: 1.5rem; max-width: 64rem;
+  }
+  h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1.2rem; margin: 2rem 0 .5rem; border-bottom: 1px solid #ddd; }
+  h3 { font-size: 1rem; margin: 1.25rem 0 .4rem; }
+  .meta { color: #555; font-size: .85rem; margin: 0 0 1rem; }
+  .note { color: #555; font-style: italic; font-size: .9rem; margin: .25rem 0 .75rem; }
+  .table-wrap { overflow-x: auto; margin: .5rem 0 1rem; }
+  table { border-collapse: collapse; font-size: .9rem; }
+  th, td { border: 1px solid #ccc; padding: .3rem .55rem; text-align: right; }
+  th { background: #f0f0f0; }
+  th:first-child, td:first-child { text-align: left; }
+  caption { text-align: left; font-weight: 600; margin-bottom: .3rem; }
+  .box {
+    border: 1px solid #d0d0d0; border-radius: 6px; padding: .75rem 1rem;
+    margin: 1rem 0; background: #f7f7f7;
+  }
+  .box.warn { border-color: #e0b000; background: #fff8e1; }
+  .box.hint { border-color: #c0392b; background: #fdecea; }
+  .box.info { border-color: #a8c8f0; background: #eef4fc; }
+  .box ul { margin: .35rem 0 0; padding-left: 1.2rem; }
+  footer { margin-top: 2.5rem; color: #666; font-size: .8rem; border-top: 1px solid #ddd; padding-top: .75rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{ t("report.titel_reliabilitaet") }}</h1>
+  <p class="meta">
+    {{ t("report.projekt") }}: {{ project }} ·
+    {{ t("report.erstellt") }}: {{ timestamp }} ·
+    {{ t("report.prompt_version") }}: {{ pv_hash8 }} ·
+    {{ t("report.n_segmente") }}: {{ n_segments }}
+  </p>
+</header>
+
+{% if warnings %}
+<div class="box warn">
+  <strong>{{ t("report.warnungen") }}</strong>
+  <ul>
+    {% for w in warnings %}
+    <li>{{ w }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if fn_hint %}
+<div class="box hint">{{ t("report.fn_hinweis") }}</div>
+{% endif %}
+
+{% for block in blocks %}
+<h2>{{ block.titel }}</h2>
+{% if block.hinweis %}
+<p class="note">{{ block.hinweis }}</p>
+{% endif %}
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>{{ t("report.spalte.variable") }}</th>
+        <th>{{ t("report.spalte.alpha") }}</th>
+        <th>{{ t("report.spalte.ci") }}</th>
+        <th>{{ t("report.spalte.prozent") }}</th>
+        <th>{{ t("report.spalte.n_units") }}</th>
+        <th>{{ t("report.spalte.n_coders") }}</th>
+        <th>{{ t("report.spalte.messniveau") }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for v in block.variables %}
+      <tr>
+        <td>{{ v.alpha.variable }}</td>
+        <td>{{ fmt(v.alpha.alpha, 3) }}</td>
+        <td>{{ ci(v.alpha.ci_low, v.alpha.ci_high) }}</td>
+        <td>{{ fmt(v.alpha.percent_agreement, 3) }}</td>
+        <td>{{ v.alpha.n_units }}</td>
+        <td>{{ v.alpha.n_coders }}</td>
+        <td>{{ v.alpha.messniveau }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% for v in block.variables %}
+{% if v.pairwise.has %}
+<div class="table-wrap">
+  <table>
+    <caption>{{ t("report.paarmatrix") }} — {{ v.alpha.variable }}</caption>
+    <thead>
+      <tr>
+        <th></th>
+        {% for lbl in v.pairwise.labels %}
+        <th>{{ lbl }}</th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for i in range(v.pairwise.labels|length) %}
+      <tr>
+        <th>{{ v.pairwise.labels[i] }}</th>
+        {% for cell in v.pairwise.matrix[i] %}
+        <td>{{ cell }}</td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endfor %}
+{% endfor %}
+
+<h2>{{ t("report.konfusion_titel") }}</h2>
+{% if not confusion %}
+<div class="box info">{{ t("report.keine_human") }}</div>
+{% else %}
+<p class="note">{{ t("report.konfusion_intro") }}</p>
+{% for cf in confusion %}
+<h3>{{ cf.pred_coder_name }} — {{ cf.variable }}</h3>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th></th>
+        <th colspan="{{ cf.cat_labels|length }}">{{ cf.pred_coder_name }}</th>
+      </tr>
+      <tr>
+        <th>{{ cf.ref_label }}</th>
+        {% for lbl in cf.cat_labels %}
+        <th>{{ lbl }}</th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for i in range(cf.cat_labels|length) %}
+      <tr>
+        <th>{{ cf.cat_labels[i] }}</th>
+        {% for cell in cf.matrix[i] %}
+        <td>{{ cell }}</td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="meta">{{ t("report.accuracy") }}: {{ cf.accuracy }} · {{ t("report.n_paare") }}: {{ cf.n_pairs }}</p>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>{{ t("report.spalte.kategorie") }}</th>
+        <th>{{ t("report.spalte.precision") }}</th>
+        <th>{{ t("report.spalte.recall") }}</th>
+        <th>{{ t("report.spalte.f1") }}</th>
+        <th>{{ t("report.spalte.support") }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in cf.per_category %}
+      <tr>
+        <td>{{ m.label }}</td>
+        <td>{{ m.precision }}</td>
+        <td>{{ m.recall }}</td>
+        <td>{{ m.f1 }}</td>
+        <td>{{ m.support }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endfor %}
+{% endif %}
+
+<h2>{{ t("report.invalid_titel") }}</h2>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>{{ t("report.spalte.coder") }}</th>
+        <th>{{ t("report.spalte.typ") }}</th>
+        <th>{{ t("report.spalte.n_valid") }}</th>
+        <th>{{ t("report.spalte.n_invalid") }}</th>
+        <th>{{ t("report.spalte.quote") }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in coder_stats %}
+      <tr>
+        <td>{{ s.name }}</td>
+        <td>{{ s.typ }}</td>
+        <td>{{ s.n_valid }}</td>
+        <td>{{ s.n_invalid }}</td>
+        <td>{{ s.quote }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<footer>
+  <p>{{ t("report.erklaerung") }}</p>
+</footer>
+</body>
+</html>

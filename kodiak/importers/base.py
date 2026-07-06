@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from kodiak.config import KodiakError
+from kodiak.i18n import t
 
 
 class ImportFehler(KodiakError):
@@ -65,16 +66,15 @@ def register_importer(name: str):
 def get_importer(name: str) -> Importer:
     """Instantiate and return the importer registered under ``name``.
 
-    Raises ``ImporterNichtGefunden`` (German message listing the available
+    Raises ``ImporterNichtGefunden`` (localized message listing the available
     importers) if no importer is registered under that name.
     """
     try:
         cls = _REGISTRY[name]
     except KeyError:
-        verfuegbar = ", ".join(sorted(_REGISTRY)) or "(keine)"
+        verfuegbar = ", ".join(sorted(_REGISTRY)) or t("error.common.none")
         raise ImporterNichtGefunden(
-            f"Unbekannter Importer '{name}'. "
-            f"Verfügbare Importer: {verfuegbar}."
+            t("error.importers.unknown_importer", name=name, verfuegbar=verfuegbar)
         )
     return cls()
 

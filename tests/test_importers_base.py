@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from kodiak.config import KodiakError
+from kodiak.i18n import t
 from kodiak.importers import base
 from kodiak.importers.base import (
     Document,
@@ -122,6 +123,12 @@ def test_get_importer_unknown_raises_and_lists_available(clean_registry):
     with pytest.raises(ImporterNichtGefunden) as excinfo:
         get_importer("does_not_exist")
     msg = str(excinfo.value)
+    # Message is rendered from the i18n catalog (EN by default in tests).
+    assert msg == t(
+        "error.importers.unknown_importer",
+        name="does_not_exist",
+        verfuegbar=", ".join(available_importers()),
+    )
     assert "does_not_exist" in msg
     assert "known_one" in msg
 
@@ -130,7 +137,10 @@ def test_get_importer_unknown_empty_registry(clean_registry):
     base._REGISTRY.clear()
     with pytest.raises(ImporterNichtGefunden) as excinfo:
         get_importer("anything")
-    assert "anything" in str(excinfo.value)
+    msg = str(excinfo.value)
+    assert "anything" in msg
+    # Empty registry falls back to the localized "(none)" fragment.
+    assert t("error.common.none") in msg
 
 
 def test_package_reexports_generic_csv_registration():

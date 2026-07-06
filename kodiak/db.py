@@ -23,13 +23,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from kodiak.config import KodiakError
+from kodiak.i18n import t
 
 if TYPE_CHECKING:  # avoid a hard import cycle; segments are duck-typed at runtime
     from kodiak.segmenter import Segment
 
 
 class DatenbankFehler(KodiakError):
-    """Raised on database-level failures (German ``str()`` message)."""
+    """Raised on database-level failures (localized ``str()`` message)."""
 
 
 # ---------------------------------------------------------------------------
@@ -102,6 +103,15 @@ CREATE TABLE IF NOT EXISTS codings (
     repeat_index      INTEGER NOT NULL DEFAULT 0,
     created_at        TEXT    NOT NULL,
     UNIQUE (segment_id, coder_id, variable, prompt_version_id, repeat_index)
+);
+
+CREATE TABLE IF NOT EXISTS notizen (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    segment_id INTEGER NOT NULL REFERENCES segments(id),
+    coder_id INTEGER NOT NULL REFERENCES coders(id),
+    typ TEXT NOT NULL CHECK (typ IN ('unsicher','fund')),
+    text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
 );
 """
 
@@ -179,7 +189,7 @@ class Database:
             "SELECT * FROM documents WHERE id = ?", (document_id,)
         ).fetchone()
         if row is None:
-            raise DatenbankFehler(f"Dokument mit id {document_id} nicht gefunden.")
+            raise DatenbankFehler(t("error.db.document_not_found", document_id=document_id))
         return row
 
     def iter_documents(self) -> Iterator[sqlite3.Row]:
@@ -223,7 +233,7 @@ class Database:
             "SELECT * FROM segments WHERE id = ?", (segment_id,)
         ).fetchone()
         if row is None:
-            raise DatenbankFehler(f"Segment mit id {segment_id} nicht gefunden.")
+            raise DatenbankFehler(t("error.db.segment_not_found", segment_id=segment_id))
         return row
 
     def iter_segments(self, *, only_relevant: bool = False) -> Iterator[sqlite3.Row]:
@@ -353,7 +363,7 @@ class Database:
             "SELECT * FROM coders WHERE id = ?", (coder_id,)
         ).fetchone()
         if row is None:
-            raise DatenbankFehler(f"Codierer mit id {coder_id} nicht gefunden.")
+            raise DatenbankFehler(t("error.db.coder_not_found", coder_id=coder_id))
         return row
 
     def list_coders(
@@ -417,6 +427,25 @@ class Database:
                 (_now(), status, _dumps(stats), run_id),
             )
             self._conn.commit()
+
+    def list_runs(self, *, limit: int | None = None) -> list[sqlite3.Row]:
+        """Return runs joined with their coder, newest first.
+
+        Each row carries all ``runs.*`` columns plus ``coder_name`` and
+        ``coder_type``. Ordered by ``runs.id`` descending; when ``limit`` is
+        given only the newest ``limit`` runs are returned (used by the dashboard
+        to show the latest run status).
+        """
+        sql = (
+            "SELECT r.*, co.name AS coder_name, co.type AS coder_type "
+            "FROM runs r JOIN coders co ON r.coder_id = co.id "
+            "ORDER BY r.id DESC"
+        )
+        params: list[Any] = []
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        return self._conn.execute(sql, params).fetchall()
 
     # --------------------------------------------------------------- codings
     def insert_coding(
@@ -559,3 +588,163 @@ class Database:
         if segment_ids is not None:
             rows = [r for r in rows if int(r["segment_id"]) in segment_ids]
         return rows
+
+    def count_codings(
+        self, *, prompt_version_id: int | None = None, valid: bool | None = None
+    ) -> int:
+        """Count codings, optionally filtered by prompt version and/or validity."""
+        sql = "SELECT COUNT(*) FROM codings"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if prompt_version_id is not None:
+            clauses.append("prompt_version_id = ?")
+            params.append(prompt_version_id)
+        if valid is not None:
+            clauses.append("valid = ?")
+            params.append(int(valid))
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        return int(self._conn.execute(sql, params).fetchone()[0])
+
+    def coding_stats_by_coder(
+        self, *, prompt_version_id: int | None = None
+    ) -> list[sqlite3.Row]:
+        """Per-coder valid/invalid coding counts, ordered by coder name.
+
+        Each row carries ``coder_id``, ``name``, ``type``, ``n_valid`` and
+        ``n_invalid``, aggregated over ``codings`` (all repeat indices) and
+        restricted to ``prompt_version_id`` when given. Only coders that have at
+        least one coding for the filter appear (inner join on ``codings``).
+        """
+        sql = (
+            "SELECT co.id AS coder_id, co.name AS name, co.type AS type, "
+            "SUM(CASE WHEN c.valid = 1 THEN 1 ELSE 0 END) AS n_valid, "
+            "SUM(CASE WHEN c.valid = 0 THEN 1 ELSE 0 END) AS n_invalid "
+            "FROM codings c JOIN coders co ON c.coder_id = co.id"
+        )
+        params: list[Any] = []
+        if prompt_version_id is not None:
+            sql += " WHERE c.prompt_version_id = ?"
+            params.append(prompt_version_id)
+        sql += " GROUP BY co.id, co.name, co.type ORDER BY co.name"
+        return self._conn.execute(sql, params).fetchall()
+
+    # ---------------------------------------------------------------- notizen
+    def add_notiz(
+        self, *, segment_id: int, coder_id: int, typ: str, text: str = ""
+    ) -> int:
+        """Insert a coder note (``typ`` in ``unsicher``/``fund``); return its id.
+
+        An invalid ``typ`` raises ``DatenbankFehler`` with a localized message
+        *before* the SQL CHECK constraint would fire, so callers get a clean
+        error regardless of SQLite's constraint reporting.
+        """
+        if typ not in ("unsicher", "fund"):
+            raise DatenbankFehler(t("error.db.notiz_typ", typ=typ))
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO notizen (segment_id, coder_id, typ, text, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (segment_id, coder_id, typ, text, _now()),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def list_notizen(
+        self,
+        *,
+        segment_id: int | None = None,
+        coder_id: int | None = None,
+        typ: str | None = None,
+    ) -> list[sqlite3.Row]:
+        """Notes matching the given (AND-combined) filters, newest first."""
+        sql = "SELECT * FROM notizen"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if segment_id is not None:
+            clauses.append("segment_id = ?")
+            params.append(segment_id)
+        if coder_id is not None:
+            clauses.append("coder_id = ?")
+            params.append(coder_id)
+        if typ is not None:
+            clauses.append("typ = ?")
+            params.append(typ)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY id DESC"
+        return self._conn.execute(sql, params).fetchall()
+
+    def delete_notiz(self, notiz_id: int) -> bool:
+        """Delete the note with ``notiz_id``; ``True`` if a row was removed."""
+        with self._lock:
+            before = self._conn.total_changes
+            self._conn.execute("DELETE FROM notizen WHERE id = ?", (notiz_id,))
+            self._conn.commit()
+            return self._conn.total_changes > before
+
+    # ------------------------------------------------- review read/write help
+    def update_rationale(
+        self,
+        *,
+        segment_id: int,
+        coder_id: int,
+        prompt_version_id: int,
+        rationale: str | None,
+    ) -> int:
+        """Set ``rationale`` on this coder's base codings for one segment.
+
+        Updates every ``codings`` row matching ``(segment_id, coder_id,
+        prompt_version_id)`` with ``repeat_index = 0`` (all variables of the
+        segment). Returns the number of rows updated. Used by the blind-coding
+        UI to attach a segment comment to the human coder's codings.
+        """
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE codings SET rationale = ? "
+                "WHERE segment_id = ? AND coder_id = ? "
+                "AND prompt_version_id = ? AND repeat_index = 0",
+                (rationale, segment_id, coder_id, prompt_version_id),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    def codings_by_coder(
+        self, *, coder_id: int, prompt_version_id: int
+    ) -> list[sqlite3.Row]:
+        """All base codings of one coder under a pv (valid AND invalid).
+
+        Restricted to ``repeat_index = 0``; ordered by id. Used to determine
+        which segments a human coder has already completed across all variables.
+        """
+        return self._conn.execute(
+            "SELECT * FROM codings "
+            "WHERE coder_id = ? AND prompt_version_id = ? AND repeat_index = 0 "
+            "ORDER BY id",
+            (coder_id, prompt_version_id),
+        ).fetchall()
+
+    def codings_for_document(
+        self, *, document_id: int, prompt_version_id: int
+    ) -> list[sqlite3.Row]:
+        """Base codings of all segments of one document, joined with metadata.
+
+        Includes valid AND invalid rows (``repeat_index = 0``). Each row carries
+        all ``codings.*`` columns plus ``segments.position``,
+        ``segments.char_start``, ``segments.char_end``, ``segments.text`` (as
+        ``segment_text``) and ``coders.name``/``coders.type`` (as ``coder_name``/
+        ``coder_type``). Ordered by segment position, coder name, variable.
+        """
+        return self._conn.execute(
+            "SELECT c.*, "
+            "s.position AS position, s.char_start AS char_start, "
+            "s.char_end AS char_end, s.text AS segment_text, "
+            "co.name AS coder_name, co.type AS coder_type "
+            "FROM codings c "
+            "JOIN segments s ON c.segment_id = s.id "
+            "JOIN coders co ON c.coder_id = co.id "
+            "WHERE s.document_id = ? AND c.prompt_version_id = ? "
+            "AND c.repeat_index = 0 "
+            "ORDER BY s.position, co.name, c.variable",
+            (document_id, prompt_version_id),
+        ).fetchall()

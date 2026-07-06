@@ -18,6 +18,7 @@ from typing import Any
 import pandas as pd
 
 from kodiak.config import resolve_data_path
+from kodiak.i18n import t
 from kodiak.importers.base import Document, ImportFehler, register_importer
 
 
@@ -51,40 +52,29 @@ class GenericCsvImporter:
     """Importer turning each CSV row into a :class:`Document` via a column map."""
 
     def _validate_params(self, params: dict) -> tuple[str, dict[str, Any]]:
-        """Validate ``params`` and return ``(datei, spalten)`` with German errors."""
+        """Validate ``params`` and return ``(datei, spalten)`` with localized errors."""
         if not isinstance(params, dict):
-            raise ImportFehler(
-                "generic_csv: 'params' muss ein Mapping mit 'datei' und 'spalten' sein."
-            )
+            raise ImportFehler(t("error.generic_csv.params_mapping"))
         datei = params.get("datei")
         if not datei or not isinstance(datei, str):
-            raise ImportFehler(
-                "generic_csv: Pflichtfeld 'datei' (Pfad zur CSV-Datei) fehlt oder ist ungültig."
-            )
+            raise ImportFehler(t("error.generic_csv.datei_required"))
         spalten = params.get("spalten")
         if not isinstance(spalten, dict):
-            raise ImportFehler(
-                "generic_csv: Pflichtfeld 'spalten' (Spaltenzuordnung) fehlt oder ist kein Mapping."
-            )
+            raise ImportFehler(t("error.generic_csv.spalten_required"))
         for pflicht in ("id", "text"):
             wert = spalten.get(pflicht)
             if not wert or not isinstance(wert, str):
                 raise ImportFehler(
-                    f"generic_csv: Spaltenzuordnung 'spalten.{pflicht}' ist erforderlich "
-                    f"und muss ein Spaltenname sein."
+                    t("error.generic_csv.spalte_required", pflicht=pflicht)
                 )
         datum = spalten.get("datum")
         if datum is not None and not isinstance(datum, str):
-            raise ImportFehler(
-                "generic_csv: 'spalten.datum' muss ein Spaltenname (String) oder weggelassen sein."
-            )
+            raise ImportFehler(t("error.generic_csv.datum_column"))
         meta = spalten.get("meta", [])
         if meta is None:
             meta = []
         if not isinstance(meta, list) or not all(isinstance(m, str) for m in meta):
-            raise ImportFehler(
-                "generic_csv: 'spalten.meta' muss eine Liste von Spaltennamen sein."
-            )
+            raise ImportFehler(t("error.generic_csv.meta_list"))
         norm = {
             "id": spalten["id"],
             "text": spalten["text"],
@@ -105,10 +95,12 @@ class GenericCsvImporter:
                 path, dtype=str, keep_default_na=False, encoding="utf-8"
             )
         except FileNotFoundError as exc:
-            raise ImportFehler(f"generic_csv: CSV-Datei nicht gefunden: {path}.") from exc
+            raise ImportFehler(
+                t("error.generic_csv.file_not_found", path=path)
+            ) from exc
         except (OSError, ValueError, pd.errors.ParserError) as exc:
             raise ImportFehler(
-                f"generic_csv: CSV-Datei '{path}' konnte nicht gelesen werden: {exc}."
+                t("error.generic_csv.file_unreadable", path=path, exc=exc)
             ) from exc
 
         vorhandene = set(frame.columns)
@@ -119,8 +111,12 @@ class GenericCsvImporter:
         fehlend = [c for c in benoetigt if c not in vorhandene]
         if fehlend:
             raise ImportFehler(
-                f"generic_csv: Spalte(n) {', '.join(repr(c) for c in fehlend)} fehlen in "
-                f"'{path}'. Vorhandene Spalten: {', '.join(frame.columns)}."
+                t(
+                    "error.generic_csv.columns_missing",
+                    cols=", ".join(repr(c) for c in fehlend),
+                    path=path,
+                    vorhanden=", ".join(frame.columns),
+                )
             )
 
         id_col = spalten["id"]

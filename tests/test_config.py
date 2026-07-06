@@ -1,6 +1,8 @@
-"""Tests for kodiak.config (models, loaders, path resolution).
+"""Tests for kodiak.config (models, loaders, dumpers, path resolution).
 
-Covers the M1_CONTRACT §3 test plan for the config module.
+Covers the M1_CONTRACT §3 and M2_CONTRACT §7 test plan for the config module.
+Tests run with the default language (English); the one language-switch test
+resets the language via the autouse fixture below so state never leaks.
 """
 
 from pathlib import Path
@@ -12,18 +14,35 @@ from kodiak.config import (
     Config,
     KonfigurationsFehler,
     Variable,
+    codebuch_from_yaml,
+    config_from_yaml,
+    dump_codebuch_yaml,
+    dump_config_yaml,
+    init_project,
     load_codebuch,
     load_config,
+    permute_codebuch,
     project_paths,
     read_codebuch_raw,
     resolve_data_path,
     resolve_project_dir,
+    save_codebuch,
+    save_config,
 )
+from kodiak.i18n import set_language, t
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = REPO_ROOT / "examples"
 CONFIG_YAML = EXAMPLES / "beispiel_config.yaml"
 CODEBUCH_YAML = EXAMPLES / "beispiel_codebuch.yaml"
+
+
+@pytest.fixture(autouse=True)
+def _reset_language():
+    """Guarantee every test starts and ends in the default language (English)."""
+    set_language("en")
+    yield
+    set_language("en")
 
 
 # --------------------------------------------------------------------------- #
@@ -96,7 +115,21 @@ def _write(tmp_path: Path, name: str, text: str) -> Path:
     return p
 
 
-def test_missing_modelle(tmp_path):
+def test_import_and_modelle_optional(tmp_path):
+    # M2 §2.2: import_ and modelle are optional so wizard-resumable configs load.
+    text = """
+projekt:
+  name: x
+"""
+    p = _write(tmp_path, "config.yaml", text)
+    cfg = load_config(p)
+    assert cfg.import_ is None
+    assert cfg.modelle == []
+    assert cfg.aktive_modelle() == []
+
+
+def test_modelle_omitted_defaults_to_empty(tmp_path):
+    # Only import present, modelle omitted -> loads with an empty model list.
     text = """
 projekt:
   name: x
@@ -104,9 +137,8 @@ import:
   importer: generic_csv
 """
     p = _write(tmp_path, "config.yaml", text)
-    with pytest.raises(KonfigurationsFehler) as ei:
-        load_config(p)
-    assert "modelle" in str(ei.value)
+    cfg = load_config(p)
+    assert cfg.modelle == []
 
 
 def test_unknown_field_segmentierung(tmp_path):
@@ -125,7 +157,7 @@ segmentierung:
     with pytest.raises(KonfigurationsFehler) as ei:
         load_config(p)
     msg = str(ei.value)
-    assert "Unbekanntes Feld" in msg
+    assert "Unknown field" in msg
     assert "strategiee" in msg
 
 
@@ -166,7 +198,7 @@ segmentierung:
         load_config(p)
     msg = str(ei.value)
     assert "regex" in msg
-    assert "Trennmuster" in msg
+    assert "split pattern" in msg
 
 
 def test_ordinal_non_int_wert(tmp_path):
@@ -183,7 +215,7 @@ variablen:
         load_codebuch(p)
     msg = str(ei.value)
     assert "ordinal" in msg
-    assert "ganze Zahl" in msg
+    assert "integer" in msg
 
 
 def test_modell_id_required_non_mock(tmp_path):
@@ -285,3 +317,298 @@ def test_resolve_data_path_missing_names_both(tmp_path):
     msg = str(ei.value)
     assert str(tmp_path.parent / "fehlt.csv") in msg
     assert str(tmp_path / "fehlt.csv") in msg
+
+
+# --------------------------------------------------------------------------- #
+# sprache field (M2 §2.1)
+# --------------------------------------------------------------------------- #
+def test_sprache_default_is_en(tmp_path):
+    text = """
+projekt:
+  name: x
+"""
+    cfg = load_config(_write(tmp_path, "config.yaml", text))
+    assert cfg.sprache == "en"
+
+
+def test_sprache_accepts_de(tmp_path):
+    text = """
+sprache: de
+projekt:
+  name: x
+"""
+    cfg = load_config(_write(tmp_path, "config.yaml", text))
+    assert cfg.sprache == "de"
+
+
+def test_sprache_rejects_other(tmp_path):
+    text = """
+sprache: fr
+projekt:
+  name: x
+"""
+    with pytest.raises(KonfigurationsFehler) as ei:
+        load_config(_write(tmp_path, "config.yaml", text))
+    assert "sprache" in str(ei.value)
+
+
+def test_example_config_sprache_en():
+    assert load_config(CONFIG_YAML).sprache == "en"
+
+
+# --------------------------------------------------------------------------- #
+# stichprobe_min_n (M3 §3.1) — un-rejects the plan-§6.1 key
+# --------------------------------------------------------------------------- #
+def test_stichprobe_min_n_default_is_zero(tmp_path):
+    text = """
+projekt:
+  name: x
+"""
+    cfg = load_config(_write(tmp_path, "config.yaml", text))
+    assert cfg.pruefung.stichprobe_min_n == 0
+
+
+def test_stichprobe_min_n_loads_from_yaml(tmp_path):
+    # In M2 this key was rejected by extra="forbid"; M3 accepts it.
+    text = """
+projekt:
+  name: x
+pruefung:
+  stichprobe_prozent: 10
+  stichprobe_min_n: 250
+"""
+    cfg = load_config(_write(tmp_path, "config.yaml", text))
+    assert cfg.pruefung.stichprobe_min_n == 250
+
+
+def test_stichprobe_min_n_negative_raises(tmp_path):
+    text = """
+projekt:
+  name: x
+pruefung:
+  stichprobe_min_n: -1
+"""
+    with pytest.raises(KonfigurationsFehler) as ei:
+        load_config(_write(tmp_path, "config.yaml", text))
+    # Compare against t(...) computed here (never a literal): the catalog key is
+    # landed by the I18N agent in parallel; the message is prefixed with the
+    # "Error in <file>:" wrapper, so match on containment (this file's convention).
+    assert t("error.config.stichprobe_min_n") in str(ei.value)
+
+
+def test_example_config_stichprobe_min_n():
+    # The shipped example keeps the sample size at 5 (20 segments × 25%).
+    assert load_config(CONFIG_YAML).pruefung.stichprobe_min_n == 5
+
+
+# --------------------------------------------------------------------------- #
+# permute_codebuch (M3 §3.2) — category-order test / position-bias diagnostic
+# --------------------------------------------------------------------------- #
+def test_permute_codebuch_deterministic():
+    cb = load_codebuch(CODEBUCH_YAML)
+    a = permute_codebuch(cb, seed=42)
+    b = permute_codebuch(cb, seed=42)
+    assert a.variable("fokus").erlaubte_werte() == b.variable("fokus").erlaubte_werte()
+
+
+def test_permute_codebuch_ordinal_untouched():
+    cb = load_codebuch(CODEBUCH_YAML)
+    permuted = permute_codebuch(cb, seed=7)
+    # haltung is ordinal -> order stays fixed (its order is meaningful).
+    assert permuted.variable("haltung").erlaubte_werte() == cb.variable("haltung").erlaubte_werte()
+
+
+def test_permute_codebuch_nominal_differs():
+    cb = load_codebuch(CODEBUCH_YAML)
+    original = cb.variable("fokus").erlaubte_werte()
+    # Try several seeds: the permutation must always differ from the original.
+    for seed in range(20):
+        permuted = permute_codebuch(cb, seed=seed).variable("fokus").erlaubte_werte()
+        assert permuted != original
+        assert sorted(permuted) == sorted(original)  # same set, only reordered
+
+
+def test_permute_codebuch_input_unmodified():
+    cb = load_codebuch(CODEBUCH_YAML)
+    before = cb.variable("fokus").erlaubte_werte()
+    permute_codebuch(cb, seed=3)
+    assert cb.variable("fokus").erlaubte_werte() == before
+
+
+def test_permute_codebuch_roundtrips_through_yaml():
+    cb = load_codebuch(CODEBUCH_YAML)
+    permuted = permute_codebuch(cb, seed=99)
+    reparsed = codebuch_from_yaml(dump_codebuch_yaml(permuted))
+    assert reparsed == permuted
+    assert reparsed.variable("fokus").erlaubte_werte() == permuted.variable("fokus").erlaubte_werte()
+
+
+def test_permute_codebuch_rotate_fallback_guarantees_change():
+    # Two-category nominal variable: whenever the shuffle reproduces the original
+    # order, the left-rotation fallback must still yield a different order.
+    cb = Codebuch.model_validate(
+        {"variablen": [{"name": "bin", "typ": "nominal", "kategorien": ["ja", "nein"]}]}
+    )
+    original = cb.variable("bin").erlaubte_werte()
+    for seed in range(50):
+        permuted = permute_codebuch(cb, seed=seed).variable("bin").erlaubte_werte()
+        assert permuted != original
+
+
+# --------------------------------------------------------------------------- #
+# YAML round-trips (M2 §2.3)
+# --------------------------------------------------------------------------- #
+MAXIMAL_CONFIG_YAML = """
+sprache: de
+projekt:
+  name: max
+  beschreibung: Alle Abschnitte gesetzt
+import:
+  importer: generic_csv
+  params:
+    datei: examples/beispiel_daten.csv
+    spalten: {id: id, text: text, datum: datum, meta: [quelle]}
+segmentierung:
+  strategie: regex
+  min_zeichen: 150
+  regex: PARA
+relevanzfilter:
+  aktiv: true
+  methode: beides
+  schlagwoerter: [homeoffice, remote]
+  modell: mistral-lokal
+modelle:
+  - name: mistral-lokal
+    provider: ollama
+    modell_id: mistral-small
+    base_url: http://localhost:11434
+    key_env: OLLAMA_KEY
+    temperature: 0.2
+    max_parallel: 8
+    max_tokens: 512
+    preis_prompt_eur_pro_1k: 0.001
+    preis_completion_eur_pro_1k: 0.002
+    aktiv: true
+  - name: uni-modell
+    provider: openai_compatible
+    modell_id: llama-3.3-70b
+    base_url: https://ki.example-uni.de/api/v1
+    key_env: UNI_API_KEY
+    temperature: 0.0
+    max_parallel: 4
+    max_tokens: 1024
+    preis_prompt_eur_pro_1k: 0.01
+    preis_completion_eur_pro_1k: 0.03
+    aktiv: false
+codierung:
+  wiederholungen: 2
+  dokument_kontext: true
+  kostenlimit_eur: 5.0
+pruefung:
+  stichprobe_prozent: 20
+  stichprobe_min_n: 3
+  dissens_faelle_einschliessen: true
+  blind: false
+auswertung:
+  zeiteinheit: monat
+  datumsfeld: datum
+  externe_reihen:
+    - datei: examples/arbeitslosigkeit.csv
+      name: Arbeitslosigkeit
+"""
+
+
+def test_config_roundtrip_maximal():
+    cfg = config_from_yaml(MAXIMAL_CONFIG_YAML)
+    assert config_from_yaml(dump_config_yaml(cfg)) == cfg
+
+
+def test_config_roundtrip_example():
+    cfg = load_config(CONFIG_YAML)
+    assert config_from_yaml(dump_config_yaml(cfg)) == cfg
+
+
+def test_config_roundtrip_minimal():
+    cfg = config_from_yaml("projekt:\n  name: mini\n")
+    assert config_from_yaml(dump_config_yaml(cfg)) == cfg
+
+
+def test_codebuch_roundtrip_example():
+    cb = load_codebuch(CODEBUCH_YAML)
+    assert codebuch_from_yaml(dump_codebuch_yaml(cb)) == cb
+
+
+def test_config_from_yaml_dateiname_in_error():
+    with pytest.raises(KonfigurationsFehler) as ei:
+        config_from_yaml("projekt: {}\n", dateiname="mein.yaml")
+    assert "mein.yaml" in str(ei.value)
+
+
+# --------------------------------------------------------------------------- #
+# save_config / save_codebuch file round-trips (M2 §2.3)
+# --------------------------------------------------------------------------- #
+def test_save_config_file_roundtrip(tmp_path):
+    cfg = config_from_yaml(MAXIMAL_CONFIG_YAML)
+    p = tmp_path / "config.yaml"
+    save_config(cfg, p)
+    assert p.read_text(encoding="utf-8")  # non-empty, UTF-8
+    assert load_config(p) == cfg
+
+
+def test_save_codebuch_file_roundtrip(tmp_path):
+    cb = load_codebuch(CODEBUCH_YAML)
+    p = tmp_path / "codebuch.yaml"
+    save_codebuch(cb, p)
+    assert load_codebuch(p) == cb
+
+
+# --------------------------------------------------------------------------- #
+# init_project (M2 §2.3)
+# --------------------------------------------------------------------------- #
+def test_init_project_creates_full_tree(tmp_path):
+    paths = init_project("neu", cwd=tmp_path)
+    assert paths.root == tmp_path / "projekte" / "neu"
+    assert paths.root.is_dir()
+    assert paths.eingang.is_dir()
+    assert paths.extern.is_dir()
+    assert paths.ergebnisse.is_dir()
+    assert paths.log.is_dir()
+    # creates NO files
+    assert not paths.config_yaml.exists()
+    assert not paths.codebuch_yaml.exists()
+    assert not paths.db.exists()
+
+
+def test_init_project_idempotent_on_empty(tmp_path):
+    first = init_project("neu", cwd=tmp_path)
+    second = init_project("neu", cwd=tmp_path)  # bare dirs, no config.yaml
+    assert first == second
+    assert second.eingang.is_dir()
+
+
+def test_init_project_raises_on_existing_config(tmp_path):
+    paths = init_project("neu", cwd=tmp_path)
+    paths.config_yaml.write_text("projekt:\n  name: x\n", encoding="utf-8")
+    with pytest.raises(KonfigurationsFehler):
+        init_project("neu", cwd=tmp_path)
+
+
+# --------------------------------------------------------------------------- #
+# Localized error messages (M2 §0/§7)
+# --------------------------------------------------------------------------- #
+def test_error_language_default_en_and_switch_de():
+    # regex strategy without a pattern -> custom validator ValueError.
+    bad = (
+        "projekt:\n  name: x\n"
+        "segmentierung:\n  strategie: regex\n"
+    )
+    # Default language is English.
+    with pytest.raises(KonfigurationsFehler) as ei_en:
+        config_from_yaml(bad)
+    assert "split pattern" in str(ei_en.value)
+
+    set_language("de")
+    with pytest.raises(KonfigurationsFehler) as ei_de:
+        config_from_yaml(bad)
+    assert "Trennmuster" in str(ei_de.value)
+    # (autouse fixture restores English afterwards)

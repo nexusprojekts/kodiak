@@ -3,17 +3,20 @@
 This module owns the shared configuration data model (``Config``, ``Codebuch``,
 ``Variable``, ``Kategorie``, ``ModellConfig``), the base exception hierarchy
 (``KodiakError`` / ``KonfigurationsFehler``), the loaders that turn YAML files
-into validated models with friendly German error messages, and the project
-path layout (``ProjectPaths`` + resolvers). It never touches the environment;
-``.env`` loading happens in ``cli.py``.
+(or raw YAML text) into validated models with friendly localized error
+messages, the YAML dumpers/savers used by the UI, and the project path layout
+(``ProjectPaths`` + resolvers). It never touches the environment; ``.env``
+loading happens in ``cli.py``.
 
-See docs/PROJEKTPLAN.md §6 and docs/dev/M1_CONTRACT.md §1.1 for the contract.
-All identifiers/docstrings are English; user-facing strings are German.
+See docs/PROJEKTPLAN.md §6 and docs/dev/M2_CONTRACT.md §2 for the contract.
+All identifiers/docstrings are English; user-facing strings go through
+``kodiak.i18n.t`` (English default, German fully maintained).
 """
 
 from __future__ import annotations
 
 import os
+import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -28,16 +31,18 @@ from pydantic import (
     model_validator,
 )
 
+from kodiak.i18n import t
+
 
 # --------------------------------------------------------------------------- #
 # Exceptions
 # --------------------------------------------------------------------------- #
 class KodiakError(Exception):
-    """Base class for all kodiak errors. ``str()`` carries a German message."""
+    """Base class for all kodiak errors. ``str()`` carries a localized message."""
 
 
 class KonfigurationsFehler(KodiakError):
-    """Raised for invalid or unreadable configuration files (German message)."""
+    """Raised for invalid or unreadable configuration files (localized message)."""
 
 
 # --------------------------------------------------------------------------- #
@@ -64,10 +69,7 @@ class SegmentierungConfig(BaseModel):
     @model_validator(mode="after")
     def _regex_required(self) -> "SegmentierungConfig":
         if self.strategie == "regex" and not self.regex:
-            raise ValueError(
-                "segmentierung.strategie == 'regex' erfordert ein Trennmuster "
-                "im Feld 'regex'."
-            )
+            raise ValueError(t("error.config.regex_missing"))
         return self
 
 
@@ -96,10 +98,7 @@ class ModellConfig(BaseModel):
     @model_validator(mode="after")
     def _modell_id_required(self) -> "ModellConfig":
         if self.provider != "mock" and not self.modell_id:
-            raise ValueError(
-                f"Modell '{self.name}': Feld 'modell_id' ist erforderlich "
-                f"(außer bei provider 'mock')."
-            )
+            raise ValueError(t("error.config.modell_id_required", name=self.name))
         return self
 
 
@@ -112,15 +111,22 @@ class CodierungConfig(BaseModel):
     @model_validator(mode="after")
     def _wiederholungen_min(self) -> "CodierungConfig":
         if self.wiederholungen < 1:
-            raise ValueError("codierung.wiederholungen muss mindestens 1 sein.")
+            raise ValueError(t("error.config.wiederholungen_min"))
         return self
 
 
 class PruefungConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     stichprobe_prozent: float = 0.0
+    stichprobe_min_n: int = 0  # 0 = inactive; sample size = max(percentage draw, this)
     dissens_faelle_einschliessen: bool = False
     blind: bool = True
+
+    @model_validator(mode="after")
+    def _stichprobe_min_n_min(self) -> "PruefungConfig":
+        if self.stichprobe_min_n < 0:
+            raise ValueError(t("error.config.stichprobe_min_n"))
+        return self
 
 
 class ExterneReiheConfig(BaseModel):
@@ -138,11 +144,14 @@ class AuswertungConfig(BaseModel):
 
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    sprache: Literal["en", "de"] = "en"
     projekt: ProjektConfig
-    import_: ImportConfig = Field(alias="import")
+    # import_/modelle are optional so partially-complete, wizard-resumable configs
+    # load; the consumers (workflow.py) guard against None/empty (M2_CONTRACT §2.2).
+    import_: ImportConfig | None = Field(default=None, alias="import")
     segmentierung: SegmentierungConfig = Field(default_factory=SegmentierungConfig)
     relevanzfilter: RelevanzfilterConfig = Field(default_factory=RelevanzfilterConfig)
-    modelle: list[ModellConfig]
+    modelle: list[ModellConfig] = Field(default_factory=list)
     codierung: CodierungConfig = Field(default_factory=CodierungConfig)
     pruefung: PruefungConfig = Field(default_factory=PruefungConfig)
     auswertung: AuswertungConfig = Field(default_factory=AuswertungConfig)
@@ -202,9 +211,12 @@ class Variable(BaseModel):
                 # bool is a subclass of int; reject it explicitly.
                 if not isinstance(k.wert, int) or isinstance(k.wert, bool):
                     raise ValueError(
-                        f"Variable '{self.name}': ordinal-Variable erfordert eine "
-                        f"ganze Zahl als 'wert' (Kategorie '{k.label}' hat "
-                        f"'{k.wert}')."
+                        t(
+                            "error.config.ordinal_int",
+                            name=self.name,
+                            label=k.label,
+                            wert=k.wert,
+                        )
                     )
         else:  # nominal -> coerce every value to its string form
             for k in self.kategorien:
@@ -230,13 +242,41 @@ class Codebuch(BaseModel):
         for v in self.variablen:
             if v.name == name:
                 return v
-        bekannt = ", ".join(self.variablen_namen()) or "(keine)"
+        bekannt = ", ".join(self.variablen_namen()) or t("error.common.none")
         raise KonfigurationsFehler(
-            f"Unbekannte Variable '{name}'. Bekannte Variablen: {bekannt}."
+            t("error.config.unknown_variable", name=name, bekannt=bekannt)
         )
 
     def variablen_namen(self) -> list[str]:
         return [v.name for v in self.variablen]
+
+
+def permute_codebuch(codebuch: Codebuch, *, seed: int) -> Codebuch:
+    """Return a deep copy of ``codebuch`` with nominal categories shuffled.
+
+    Used by the pilot category-order test (plan §8.5): coding the same sample
+    once with the original order and once with a permuted order diagnoses
+    position bias (does a model favor whichever category comes first?).
+
+    Every variable with ``typ == "nominal"`` and at least two categories gets
+    its ``kategorien`` shuffled deterministically with
+    ``random.Random(f"{seed}:{variable.name}")``. If the shuffled order happens
+    to equal the original, it is rotated left by one so the permutation always
+    differs. Ordinal variables are left untouched — for them the category order
+    is meaningful and must stay fixed. The input ``codebuch`` is never modified;
+    the caller serializes the result via :func:`dump_codebuch_yaml`.
+    """
+    permuted = codebuch.model_copy(deep=True)
+    for variable in permuted.variablen:
+        if variable.typ != "nominal" or len(variable.kategorien) < 2:
+            continue
+        original = list(variable.kategorien)
+        shuffled = list(original)
+        random.Random(f"{seed}:{variable.name}").shuffle(shuffled)
+        if shuffled == original:
+            shuffled = shuffled[1:] + shuffled[:1]  # rotate left -> guaranteed change
+        variable.kategorien = shuffled
+    return permuted
 
 
 # --------------------------------------------------------------------------- #
@@ -257,7 +297,7 @@ def _clean_expected(expected: str) -> str:
 
 
 def _format_pydantic_errors(exc: ValidationError, dateiname: str) -> str:
-    """Translate a pydantic ``ValidationError`` into German sentences."""
+    """Translate a pydantic ``ValidationError`` into localized sentences."""
     sentences: list[str] = []
     for err in exc.errors():
         loc = err.get("loc", ())
@@ -265,33 +305,39 @@ def _format_pydantic_errors(exc: ValidationError, dateiname: str) -> str:
         path = _loc_path(loc)
         if etype == "missing":
             field = "import" if (loc and loc[-1] == "import_") else (loc[-1] if loc else path)
-            sentences.append(f"Pflichtfeld '{field}' fehlt.")
+            sentences.append(t("error.config.required_field_missing", field=field))
         elif etype == "extra_forbidden":
             field = loc[-1] if loc else "?"
-            parent = _loc_path(loc[:-1]) or "der Konfiguration"
-            sentences.append(f"Unbekanntes Feld '{field}' in {parent}.")
+            parent = _loc_path(loc[:-1]) or t("error.config.the_configuration")
+            sentences.append(t("error.config.unknown_field", field=field, parent=parent))
         elif etype == "literal_error":
             ctx = err.get("ctx") or {}
             expected = ctx.get("expected")
             if expected:
                 sentences.append(
-                    f"Ungültiger Wert für {path} – erlaubt: {_clean_expected(str(expected))}."
+                    t(
+                        "error.config.invalid_value_allowed",
+                        path=path,
+                        expected=_clean_expected(str(expected)),
+                    )
                 )
             else:
-                sentences.append(f"Ungültiger Wert für {path}.")
+                sentences.append(t("error.config.invalid_value", path=path))
         elif etype == "value_error":
             msg = err.get("msg", "")
             # pydantic prefixes custom ValueError messages with "Value error, ".
+            # Our validators already raise localized text, so it passes through.
             if msg.startswith("Value error, "):
                 msg = msg[len("Value error, ") :]
             if msg and not msg.endswith((".", "!", "?")):
                 msg += "."
-            sentences.append(msg or f"Ungültiger Wert für {path}.")
+            sentences.append(msg or t("error.config.invalid_value", path=path))
         else:
-            msg = err.get("msg", "Ungültiger Wert")
+            # Fallback: pydantic's own (English) message passes through unchanged.
+            msg = err.get("msg", t("error.config.invalid_value_short"))
             where = f" ({path})" if path else ""
             sentences.append(f"{msg}{where}.")
-    return f"Fehler in {dateiname}: " + " ".join(sentences)
+    return t("error.config.error_in_file", dateiname=dateiname) + " ".join(sentences)
 
 
 # --------------------------------------------------------------------------- #
@@ -302,50 +348,91 @@ def _read_text(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
-        raise KonfigurationsFehler(f"Datei nicht gefunden: {path}.") from exc
+        raise KonfigurationsFehler(t("error.config.file_not_found", path=path)) from exc
     except OSError as exc:
-        raise KonfigurationsFehler(f"Datei '{path}' konnte nicht gelesen werden: {exc}.") from exc
+        raise KonfigurationsFehler(
+            t("error.config.file_unreadable", path=path, exc=exc)
+        ) from exc
 
 
-def _load_yaml(path: Path) -> Any:
-    text = _read_text(path)
+def _parse_yaml_text(text: str, dateiname: str) -> Any:
+    """Parse YAML *text*, raising a localized ``KonfigurationsFehler`` on error."""
     try:
         return yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise KonfigurationsFehler(
-            f"Datei '{Path(path).name}' enthält kein gültiges YAML: {exc}."
+            t("error.config.invalid_yaml", name=dateiname, exc=exc)
         ) from exc
 
 
-def load_config(path: Path) -> Config:
-    """Load and validate config.yaml, raising ``KonfigurationsFehler`` in German."""
-    data = _load_yaml(path) or {}
+def config_from_yaml(text: str, *, dateiname: str = "config.yaml") -> Config:
+    """Validate config YAML *text*, raising a localized ``KonfigurationsFehler``.
+
+    Used both by ``load_config`` (after reading the file) and directly by the UI
+    to validate pasted YAML. ``dateiname`` names the source in error messages.
+    """
+    data = _parse_yaml_text(text, dateiname) or {}
     if not isinstance(data, dict):
-        raise KonfigurationsFehler(
-            f"Fehler in {Path(path).name}: Datei muss ein YAML-Mapping enthalten."
-        )
+        raise KonfigurationsFehler(t("error.config.not_a_mapping", name=dateiname))
     try:
         return Config.model_validate(data)
     except ValidationError as exc:
-        raise KonfigurationsFehler(_format_pydantic_errors(exc, Path(path).name)) from exc
+        raise KonfigurationsFehler(_format_pydantic_errors(exc, dateiname)) from exc
 
 
-def load_codebuch(path: Path) -> Codebuch:
-    """Load and validate codebuch.yaml, raising ``KonfigurationsFehler`` in German."""
-    data = _load_yaml(path) or {}
+def codebuch_from_yaml(text: str, *, dateiname: str = "codebuch.yaml") -> Codebuch:
+    """Validate codebook YAML *text*, raising a localized ``KonfigurationsFehler``."""
+    data = _parse_yaml_text(text, dateiname) or {}
     if not isinstance(data, dict):
-        raise KonfigurationsFehler(
-            f"Fehler in {Path(path).name}: Datei muss ein YAML-Mapping enthalten."
-        )
+        raise KonfigurationsFehler(t("error.config.not_a_mapping", name=dateiname))
     try:
         return Codebuch.model_validate(data)
     except ValidationError as exc:
-        raise KonfigurationsFehler(_format_pydantic_errors(exc, Path(path).name)) from exc
+        raise KonfigurationsFehler(_format_pydantic_errors(exc, dateiname)) from exc
+
+
+def load_config(path: Path) -> Config:
+    """Load and validate config.yaml (localized ``KonfigurationsFehler``)."""
+    return config_from_yaml(_read_text(path), dateiname=Path(path).name)
+
+
+def load_codebuch(path: Path) -> Codebuch:
+    """Load and validate codebuch.yaml (localized ``KonfigurationsFehler``)."""
+    return codebuch_from_yaml(_read_text(path), dateiname=Path(path).name)
 
 
 def read_codebuch_raw(path: Path) -> str:
     """Return the codebook file text verbatim (used for the prompt-version hash)."""
     return _read_text(path)
+
+
+# --------------------------------------------------------------------------- #
+# Dumpers / savers (used by the UI to persist edited configs)
+# --------------------------------------------------------------------------- #
+def dump_config_yaml(config: Config) -> str:
+    """Serialize a ``Config`` to YAML text (round-trips through ``config_from_yaml``).
+
+    Uses the YAML aliases (``import``), keeps field order, and omits ``None``
+    values so re-loading yields an equal model.
+    """
+    data = config.model_dump(mode="json", by_alias=True, exclude_none=True)
+    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+
+
+def dump_codebuch_yaml(codebuch: Codebuch) -> str:
+    """Serialize a ``Codebuch`` to YAML text (round-trips through ``codebuch_from_yaml``)."""
+    data = codebuch.model_dump(mode="json", by_alias=True, exclude_none=True)
+    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+
+
+def save_config(config: Config, path: Path) -> None:
+    """Write ``config`` as UTF-8 YAML to ``path``."""
+    Path(path).write_text(dump_config_yaml(config), encoding="utf-8")
+
+
+def save_codebuch(codebuch: Codebuch, path: Path) -> None:
+    """Write ``codebuch`` as UTF-8 YAML to ``path``."""
+    Path(path).write_text(dump_codebuch_yaml(codebuch), encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- #
@@ -410,6 +497,27 @@ def resolve_data_path(raw: str, project_dir: Path, *, cwd: Path | None = None) -
         if c.exists():
             return c
     raise KonfigurationsFehler(
-        f"Datendatei '{raw}' nicht gefunden. Gesucht in: "
-        f"{candidates[0]} und {candidates[1]}."
+        t(
+            "error.config.data_file_not_found",
+            raw=raw,
+            cand0=candidates[0],
+            cand1=candidates[1],
+        )
     )
+
+
+def init_project(name_or_path: str, *, cwd: Path | None = None) -> ProjectPaths:
+    """Resolve a project directory and create the full folder tree.
+
+    Creates ``root``, ``daten/eingang``, ``daten/extern``, ``ergebnisse`` and
+    ``ergebnisse/log`` (with parents). Writes no files. Idempotent on bare/empty
+    directories. Raises ``KonfigurationsFehler`` when a project already exists
+    (a ``config.yaml`` is present in the target).
+    """
+    root = resolve_project_dir(name_or_path, cwd=cwd)
+    paths = project_paths(root)
+    if paths.config_yaml.exists():
+        raise KonfigurationsFehler(t("error.project.exists", path=root))
+    for directory in (paths.root, paths.eingang, paths.extern, paths.ergebnisse, paths.log):
+        directory.mkdir(parents=True, exist_ok=True)
+    return paths

@@ -50,6 +50,7 @@ from litellm.exceptions import (
 
 from kodiak.config import Codebuch, Config, KodiakError, ModellConfig, Variable
 from kodiak.db import Database
+from kodiak.i18n import t
 from kodiak.prompts import (
     SEGMENT_MARKER_END,
     SEGMENT_MARKER_START,
@@ -489,12 +490,39 @@ def make_provider(
     if modell.key_env:
         api_key = env.get(modell.key_env)
         if not api_key:
-            raise SchluesselFehlt(
-                f"API-Schlüssel fehlt: Umgebungsvariable '{modell.key_env}' ist nicht "
-                f"gesetzt. Bitte den Schlüssel in der .env-Datei oder der Umgebung "
-                f"hinterlegen."
-            )
+            raise SchluesselFehlt(t("error.coding.key_missing", key_env=modell.key_env))
     return LiteLLMProvider(modell, api_key)
+
+
+def test_connection(
+    modell: ModellConfig, *, env: Mapping[str, str]
+) -> tuple[bool, str]:
+    """Probe a model's provider with a single minimal completion.
+
+    Returns ``(ok, detail)`` and never raises. ``mock`` succeeds without any
+    network. A missing API key (per :func:`make_provider` rules) returns
+    ``(False, message)``. Otherwise exactly ONE completion is issued — no
+    ``response_format``, no backoff/retry, because fast feedback is the point.
+    On success the stripped model reply (max 100 chars) is returned; on any
+    error the localized provider message (reusing the Ollama-hint logic). The
+    detail string is technical payload for the UI to wrap.
+    """
+    if modell.provider == "mock":
+        return (True, "mock")
+    api_key: str | None = None
+    if modell.key_env:
+        api_key = env.get(modell.key_env)
+        if not api_key:
+            return (
+                False,
+                str(SchluesselFehlt(t("error.coding.key_missing", key_env=modell.key_env))),
+            )
+    provider = LiteLLMProvider(modell, api_key)
+    try:
+        resp = provider.complete("Connection test.", "Reply with OK.")
+    except Exception as exc:  # any provider/network error -> failed connection
+        return (False, _provider_error_message(modell, exc))
+    return (True, (resp.content or "").strip()[:100])
 
 
 # --------------------------------------------------------------------------- #
@@ -565,17 +593,25 @@ def build_worklist(
     variablen: list[str],
     wiederholungen: int,
     only_relevant: bool,
+    segment_ids: set[int] | None = None,
 ) -> list[WorkItem]:
     """Diff the desired codings against what already exists (resume worklist).
 
     For every segment × coder × repeat, collect the variables not yet coded for
     this prompt version; emit a :class:`WorkItem` only if at least one is missing.
+
+    ``segment_ids`` restricts the worklist to that subset of segment ids (used by
+    the pilot mode, which codes only a small random sample). ``None`` (the
+    default) includes every segment, i.e. behaviour is byte-identical to a run
+    without the parameter.
     """
     existing = db.existing_coding_keys(prompt_version_id)
     items: list[WorkItem] = []
     segments = list(db.iter_segments_with_document(only_relevant=only_relevant))
     for seg in segments:
         segment_id = int(seg["id"])
+        if segment_ids is not None and segment_id not in segment_ids:
+            continue
         segment_text = seg["text"]
         titel = seg["title"]
         datum = seg["date"]
@@ -613,14 +649,10 @@ def _coder_params(modell: ModellConfig) -> dict:
 
 
 def _provider_error_message(modell: ModellConfig, exc: Exception) -> str:
-    """German error for a failed provider call (with an Ollama-specific hint)."""
+    """Localized error for a failed provider call (with an Ollama-specific hint)."""
     if modell.provider == "ollama" and isinstance(exc, APIConnectionError):
-        return (
-            "Verbindung zu Ollama fehlgeschlagen. Läuft der Ollama-Dienst? "
-            "Starten mit 'ollama serve'. "
-            f"Details: {exc}"
-        )
-    return f"LLM-Aufruf fehlgeschlagen: {exc}"
+        return t("error.coding.ollama_unreachable", exc=exc)
+    return t("error.coding.llm_call_failed", exc=exc)
 
 
 def _build_hint(results_by_var: dict[str, CodingResult], invalid: list[str]) -> str:
@@ -745,6 +777,7 @@ def run_coding(
     env: Mapping[str, str],
     progress: Callable[[CodingProgress], None] | None = None,
     force_mock: bool = False,
+    segment_ids: set[int] | None = None,
 ) -> dict[str, dict]:
     """Code all segments with every active model, resume-safe and in parallel.
 
@@ -771,6 +804,13 @@ def run_coding(
     masquerades as the real model in the worklist, export or reliability;
     models already configured as ``mock`` keep their name. Returns per-coder
     stats keyed by the (possibly mock-suffixed) coder name.
+
+    ``segment_ids`` (default ``None`` → every segment) restricts coding to that
+    subset of segment ids; it is forwarded verbatim to :func:`build_worklist`.
+    The pilot mode uses it to code only a small random sample. Resume semantics
+    are unchanged: the UNIQUE constraint still governs what is (re)coded, so a
+    later unrestricted run fills exactly the complement without re-coding the
+    subset.
     """
     variablen = codebuch.variablen_namen()
     wiederholungen = config.codierung.wiederholungen
@@ -899,6 +939,7 @@ def run_coding(
                 variablen=variablen,
                 wiederholungen=wiederholungen,
                 only_relevant=False,  # relevance filtering is M4; code every segment.
+                segment_ids=segment_ids,
             )
             total = sum(len(item.missing_variables) for item in worklist)
 

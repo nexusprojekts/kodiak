@@ -21,6 +21,7 @@ import re
 from dataclasses import dataclass
 
 from kodiak.config import KodiakError
+from kodiak.i18n import t
 
 
 @dataclass
@@ -39,7 +40,7 @@ class Segment:
 
 
 class SegmentierungFehler(KodiakError):
-    """Raised for unknown or unsupported segmentation strategies (German message)."""
+    """Raised for unknown or unsupported segmentation strategies (localized message)."""
 
 
 # Blank-line separator: a newline, optional whitespace, another newline.
@@ -80,17 +81,12 @@ def segment(
         return _segment_absaetze(text, min_zeichen)
     if strategie == "regex":
         if regex is None:
-            raise SegmentierungFehler(
-                "Für die Strategie 'regex' muss ein Trennmuster (regex) angegeben werden."
-            )
+            raise SegmentierungFehler(t("error.segmenter.regex_required"))
         return _segment_regex(text, regex)
     if strategie == "zusammenhaengend":
-        raise SegmentierungFehler(
-            "Strategie 'zusammenhaengend' erst ab v2 verfügbar."
-        )
+        raise SegmentierungFehler(t("error.segmenter.zusammenhaengend_v2"))
     raise SegmentierungFehler(
-        f"Unbekannte Segmentierungsstrategie '{strategie}' – erlaubt: "
-        "ganzer_text, absaetze, regex, zusammenhaengend."
+        t("error.segmenter.unknown_strategy", strategie=strategie)
     )
 
 
@@ -159,7 +155,7 @@ def _segment_regex(text: str, regex: str) -> list[Segment]:
         pattern = re.compile(regex)
     except re.error as exc:
         raise SegmentierungFehler(
-            f"Ungültiges Trennmuster (regex): {exc}"
+            t("error.segmenter.invalid_regex", exc=exc)
         ) from exc
     spans = _content_spans(text, pattern)
     return [
@@ -173,7 +169,7 @@ def warne_lange_segmente(
 ) -> list[int]:
     """Return the ``position`` values of segments longer than ``max_zeichen``.
 
-    Pure helper (no I/O); the caller is expected to log a German warning. Very
+    Pure helper (no I/O); the caller is expected to log a localized warning. Very
     long segments are not a hard error (edge case §10), only a heads-up that a
     single unit may be expensive or exceed a model's context window.
     """

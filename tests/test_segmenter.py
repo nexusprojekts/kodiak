@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from kodiak.config import KodiakError
+from kodiak.i18n import t
 from kodiak.segmenter import (
     Segment,
     SegmentierungFehler,
@@ -174,12 +175,15 @@ def test_regex_invalid_pattern_raises():
 def test_zusammenhaengend_not_available():
     with pytest.raises(SegmentierungFehler) as exc:
         segment("text", "zusammenhaengend")
+    # Message comes from the i18n catalog (EN by default in tests).
+    assert str(exc.value) == t("error.segmenter.zusammenhaengend_v2")
     assert "zusammenhaengend" in str(exc.value)
 
 
 def test_unknown_strategy_raises():
     with pytest.raises(SegmentierungFehler) as exc:
         segment("text", "satzweise")
+    assert str(exc.value) == t("error.segmenter.unknown_strategy", strategie="satzweise")
     assert "satzweise" in str(exc.value)
 
 

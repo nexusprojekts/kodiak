@@ -40,9 +40,20 @@ from kodiak.coding import (
 )
 from kodiak.config import Config, ModellConfig, load_codebuch
 from kodiak.db import Database
+from kodiak.i18n import set_language
 from kodiak.prompts import build_prompt, build_user_prompt, response_format
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+@pytest.fixture(autouse=True)
+def _default_language():
+    """Pin the reference language (EN) so migrated-string assertions are stable
+    regardless of test ordering; content-validation reasons stay German either
+    way (they are not localized)."""
+    set_language("en")
+    yield
+    set_language("en")
 
 
 @pytest.fixture(scope="module")
@@ -360,11 +371,54 @@ def test_build_worklist_diffs_existing(tmp_path, codebuch):
     db.close()
 
 
+def test_build_worklist_segment_ids_subset(tmp_path, codebuch):
+    """segment_ids restricts the worklist to that subset (across coders/vars/repeats)."""
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    seg_ids = _seed_two_segments(db)
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    coder_a = db.get_or_create_coder(type="llm", name="mock-a")
+    coder_b = db.get_or_create_coder(type="llm", name="mock-b")
+    modell_a = ModellConfig(name="mock-a", provider="mock")
+    modell_b = ModellConfig(name="mock-b", provider="mock")
+    variablen = codebuch.variablen_namen()
+    coders = [(coder_a, modell_a), (coder_b, modell_b)]
+
+    subset = {seg_ids[0]}
+    items = build_worklist(
+        db, prompt_version_id=pv, coders=coders, variablen=variablen,
+        wiederholungen=2, only_relevant=False, segment_ids=subset,
+    )
+    # only the subset segment enters the worklist, but across all coders/repeats.
+    assert {it.segment_id for it in items} == subset
+    # 1 segment x 2 coders x 2 repeats = 4 work items, each with every variable.
+    assert len(items) == 4
+    assert all(sorted(it.missing_variables) == sorted(variablen) for it in items)
+
+    # segment_ids=None (the default) is byte-identical to omitting it: both segments.
+    all_items = build_worklist(
+        db, prompt_version_id=pv, coders=coders, variablen=variablen,
+        wiederholungen=1, only_relevant=False, segment_ids=None,
+    )
+    assert {it.segment_id for it in all_items} == set(seg_ids)
+
+    # an empty set restricts to nothing -> no work items.
+    assert build_worklist(
+        db, prompt_version_id=pv, coders=coders, variablen=variablen,
+        wiederholungen=1, only_relevant=False, segment_ids=set(),
+    ) == []
+    db.close()
+
+
 # --------------------------------------------------------------------------- #
 # run_coding — resume semantics (mandatory)
 # --------------------------------------------------------------------------- #
 def _count_codings(db: Database, pv: int) -> int:
     return len(list(db.iter_codings(prompt_version_id=pv)))
+
+
+def _coded_segment_ids(db: Database, pv: int) -> set[int]:
+    return {int(r["segment_id"]) for r in db.iter_codings(prompt_version_id=pv)}
 
 
 def test_run_coding_full_then_resume(tmp_path, codebuch):
@@ -396,6 +450,72 @@ def test_run_coding_full_then_resume(tmp_path, codebuch):
     stats3 = run_coding(db, config, codebuch, prompt_version_id=pv, env={})
     assert _count_codings(db, pv) == 8  # back to full, no duplicates
     assert sum(s["n_ok"] + s["n_invalid"] for s in stats3.values()) == 2
+    db.close()
+
+
+def test_run_coding_segment_ids_codes_only_subset(tmp_path, codebuch):
+    """run_coding(segment_ids=...) codes exactly the subset, nothing else."""
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    seg_ids = _seed_two_segments(db)
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    config = _make_config(("mock-a", "mock-b"))
+
+    subset = {seg_ids[0]}
+    stats = run_coding(
+        db, config, codebuch, prompt_version_id=pv, env={}, segment_ids=subset
+    )
+    # 1 segment x 2 coders x 2 variables = 4 codings, all on the subset segment.
+    assert _count_codings(db, pv) == 4
+    assert _coded_segment_ids(db, pv) == subset
+    assert all(int(r["valid"]) == 1 for r in db.iter_codings(prompt_version_id=pv))
+    assert sum(s["n_ok"] for s in stats.values()) == 4
+    assert sum(s["n_invalid"] for s in stats.values()) == 0
+    db.close()
+
+
+def test_run_coding_segment_ids_resume_fills_complement(tmp_path, codebuch):
+    """Pilot on a subset, then an unrestricted run fills exactly the complement
+    under the same prompt_version and re-codes nothing already done."""
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    seg_ids = _seed_two_segments(db)
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    config = _make_config(("mock-a", "mock-b"))
+
+    subset = {seg_ids[0]}
+    complement = {seg_ids[1]}
+
+    # First: pilot on the subset only.
+    stats1 = run_coding(
+        db, config, codebuch, prompt_version_id=pv, env={}, segment_ids=subset
+    )
+    assert _count_codings(db, pv) == 4
+    assert _coded_segment_ids(db, pv) == subset
+    assert sum(s["n_ok"] for s in stats1.values()) == 4
+
+    # Then: unrestricted run under the SAME pv -> fills exactly the complement,
+    # re-codes nothing already coded (resume via the UNIQUE constraint).
+    stats2 = run_coding(db, config, codebuch, prompt_version_id=pv, env={})
+    assert _count_codings(db, pv) == 8  # both segments now fully coded
+    assert _coded_segment_ids(db, pv) == set(seg_ids)
+    # exactly the complement (1 segment x 2 coders x 2 variables = 4) was new work;
+    # the subset was skipped, not re-coded (else this would be 8).
+    assert sum(s["n_ok"] for s in stats2.values()) == 4
+    assert sum(s["n_invalid"] for s in stats2.values()) == 0
+
+    # per-segment coding counts: each segment has 2 coders x 2 variables = 4.
+    per_segment: dict[int, int] = {}
+    for r in db.iter_codings(prompt_version_id=pv):
+        per_segment[int(r["segment_id"])] = per_segment.get(int(r["segment_id"]), 0) + 1
+    assert per_segment[seg_ids[0]] == 4
+    assert per_segment[seg_ids[1]] == 4
+    assert set(per_segment) == subset | complement
+
+    # A third unrestricted run is a no-op (everything is already coded).
+    stats3 = run_coding(db, config, codebuch, prompt_version_id=pv, env={})
+    assert _count_codings(db, pv) == 8
+    assert sum(s["n_ok"] + s["n_invalid"] for s in stats3.values()) == 0
     db.close()
 
 
@@ -577,7 +697,7 @@ def test_run_coding_provider_failure_no_rows_status_error_then_refills(
     statuses = [r["status"] for r in db._conn.execute("SELECT status FROM runs").fetchall()]
     assert statuses == ["error"]
     assert stats["uni"]["n_provider_fehler"] >= 1
-    assert "fehlgeschlagen" in stats["uni"]["fehler"].lower()
+    assert "failed" in stats["uni"]["fehler"].lower()  # EN: "LLM call failed: ..."
 
     # 'API is back' -> the next run refills exactly the missing keys, all valid.
     monkeypatch.setattr(coding, "make_provider", lambda m, cb, env: MockLLM(m, codebuch))
@@ -877,3 +997,79 @@ def test_run_coding_worker_exception_marks_run_error(tmp_path, codebuch):
     assert [r["status"] for r in rows] == ["error"]
     assert all(r["finished_at"] is not None for r in rows)  # not stuck 'running'
     db.close()
+
+
+# --------------------------------------------------------------------------- #
+# test_connection — one-shot provider probe for the wizard/dashboard (M2)
+# --------------------------------------------------------------------------- #
+def test_connection_mock_no_network():
+    ok, detail = coding.test_connection(
+        ModellConfig(name="m", provider="mock"), env={}
+    )
+    assert (ok, detail) == (True, "mock")
+
+
+def test_connection_missing_key_no_raise():
+    modell = ModellConfig(
+        name="uni", provider="openai_compatible", modell_id="x", key_env="MISSING_KEY_VAR"
+    )
+    # never raises; reports failure with the missing env-var name in the message.
+    ok, detail = coding.test_connection(modell, env={})
+    assert ok is False
+    assert "MISSING_KEY_VAR" in detail
+
+
+def test_connection_success_returns_reply(monkeypatch):
+    modell = ModellConfig(
+        name="uni", provider="openai_compatible", modell_id="x", key_env="K"
+    )
+    monkeypatch.setattr(
+        LiteLLMProvider,
+        "complete",
+        lambda self, system, user, *, response_format=None: LLMResponse(content="  OK  "),
+    )
+    ok, detail = coding.test_connection(modell, env={"K": "sk"})
+    assert ok is True
+    assert detail == "OK"  # stripped
+
+
+def test_connection_success_truncates_reply(monkeypatch):
+    modell = ModellConfig(name="lokal", provider="ollama", modell_id="mistral")
+    monkeypatch.setattr(
+        LiteLLMProvider,
+        "complete",
+        lambda self, system, user, *, response_format=None: LLMResponse(content="A" * 250),
+    )
+    ok, detail = coding.test_connection(modell, env={})
+    assert ok is True
+    assert len(detail) == 100
+
+
+def test_connection_failure_ollama_hint(monkeypatch):
+    modell = ModellConfig(name="lokal", provider="ollama", modell_id="mistral")
+
+    def boom(self, system, user, *, response_format=None):
+        raise _api_conn_error()
+
+    monkeypatch.setattr(LiteLLMProvider, "complete", boom)
+    ok, detail = coding.test_connection(modell, env={})
+    assert ok is False
+    assert "ollama serve" in detail
+    assert "Ollama" in detail  # EN reference hint
+
+
+def test_connection_failure_generic(monkeypatch):
+    # openai_compatible provider: even an APIConnectionError yields the generic
+    # message (the Ollama hint is gated on provider == 'ollama').
+    modell = ModellConfig(
+        name="uni", provider="openai_compatible", modell_id="x", key_env="K"
+    )
+
+    def boom(self, system, user, *, response_format=None):
+        raise _api_conn_error()
+
+    monkeypatch.setattr(LiteLLMProvider, "complete", boom)
+    ok, detail = coding.test_connection(modell, env={"K": "sk"})
+    assert ok is False
+    assert "LLM call failed" in detail  # EN generic text
+    assert "Ollama" not in detail

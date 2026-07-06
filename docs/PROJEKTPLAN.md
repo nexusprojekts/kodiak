@@ -27,7 +27,7 @@ Referenz-Anwendungsfall (erstes Realprojekt): BA-Arbeit Politikwissenschaft — 
 - **LiteLLM** — einheitlicher Client für alle OpenAI-kompatiblen APIs (Uni-Hosts/vLLM/Open WebUI, OpenAI, Anthropic, DeepSeek, Qwen, Mistral) und Ollama
 - **SQLite** — einzige Datenbank, eine Datei pro Projekt (`projekt.db`)
 - **pandas**, **krippendorff** (PyPI-Paket), **pydantic** (Config-Validierung), **Jinja2** (HTML-Reports), **python-dotenv**, **pytest**
-- UI-Texte Deutsch; Code, Kommentare, Commits Englisch
+- Alle nutzerseitigen Texte (UI, CLI-Meldungen, Reports) laufen über einen leichtgewichtigen i18n-Katalog (`kodiak/i18n.py`, EN/DE, keine neue Abhängigkeit): **Englisch ist Default- und Referenzsprache**, Deutsch vollständig gepflegt; Umschaltung per `sprache: en|de` in der Config plus Auswahl in der UI. Code, Kommentare, Commits Englisch. YAML-Config-Schlüssel bleiben in v1 deutsch (API-Stabilität; die englische Doku erklärt sie)
 
 ## 4. Repository-Struktur
 
@@ -90,6 +90,8 @@ codings(id, segment_id FK, coder_id FK, run_id FK, prompt_version_id FK,
         variable, value, quotes_json, rationale, raw_response,
         valid BOOL, error TEXT NULL, repeat_index INT DEFAULT 0, created_at,
         UNIQUE(segment_id, coder_id, variable, prompt_version_id, repeat_index))
+notizen(id, segment_id FK, coder_id FK, typ CHECK IN ('unsicher','fund'),
+        text, created_at)               -- ab M3 (additiv; Migrationsnotiz in docs/dev/ENTSCHEIDUNGEN.md)
 ```
 
 Menschliche Codierungen sind `codings` mit `coder.type='human'` (raw_response leer). Der UNIQUE-Constraint macht Läufe idempotent: Schon codierte Kombinationen werden übersprungen → Resume gratis.
@@ -102,6 +104,7 @@ Menschliche Codierungen sind `codings` mit `coder.type='human'` (raw_response le
 projekt:
   name: cdu-afd-rhetorik
   beschreibung: "..."
+sprache: en                           # en | de — Sprache für UI, CLI-Meldungen und Reports
 import:
   importer: bundestag_opendata        # oder generic_csv, txt_folder, docx_folder
   params:                             # importer-spezifisch
@@ -138,10 +141,16 @@ codierung:
   wiederholungen: 1                   # k>1 → Intra-Coder-Konsistenz messbar
   dokument_kontext: true              # Segment + gekürzter Dokumentkontext in Prompt
   kostenlimit_eur: 30                 # Lauf stoppt bei Überschreitung (Schätzung)
+stabilitaet:                          # optionales Modul (siehe 8.9) — kein Pflichtschritt
+  paraphrasen: 5
+  subsample_n: 30
 pruefung:
   stichprobe_prozent: 12
+  stichprobe_min_n: 250               # gezogen wird das Maximum aus Prozent- und Absolutvorgabe
   dissens_faelle_einschliessen: true
   blind: true
+  gefiltert_prozent: 5                # nur bei aktivem Relevanzfilter: Zufallssample verworfener
+  gefiltert_min_n: 30                 # Segmente für die False-Negative-Schätzung (siehe 8.3)
 auswertung:
   zeiteinheit: monat                  # keine | woche | monat | quartal | jahr
   datumsfeld: date
@@ -186,7 +195,7 @@ Sieben Schritte; jeder schreibt in `config.yaml`/`codebuch.yaml`/`.env`. Jederze
 1. **Projekt**: Name, Beschreibung → legt Ordnerstruktur + DB an.
 2. **Datenquelle**: Importer wählen (Dropdown mit Beschreibung), Parameter eingeben. Bei Datei-Importern: UI zeigt an, welche Dateien in `daten/eingang/` gehören, und listet gefundene Dateien live. Bei CSV: Spalten-Mapping (welche Spalte ist Text, ID, Datum, Metadaten). Button „Testimport (10 Dokumente)" mit Vorschau.
 3. **Segmentierung & Filter**: Strategie wählen, Vorschau an einem Beispieldokument (zeigt die entstehenden Segmente). Relevanzfilter konfigurieren, Vorschau der Trefferquote auf Testimport.
-4. **Codebuch**: Formular-Editor (Variablen, Typ, Kategorien mit Definition, Farbe, Ankerbeispielen) oder YAML-Upload. Live-Vorschau des generierten Prompts.
+4. **Codebuch**: Formular-Editor (Variablen, Typ, Kategorien mit Definition, Farbe, Ankerbeispielen) oder YAML-Upload. Live-Vorschau des generierten Prompts. Komfortfunktion „Mehrfachnennung": legt aus einer Kategorienliste automatisch je eine binäre Ja/Nein-Variable an (Mehrfach-Labels pro Segment bleiben so Alpha-tauglich).
 5. **Modelle**: Pro API: Name, base_url, Modell-ID, Key (wird nur in `.env` geschrieben), Temperature. Button **„Verbindung testen"** (Mini-Completion) mit grünem/rotem Status. Beliebig viele Modelle, aktivierbar/deaktivierbar per Checkbox. Warnung bei < 3 aktiven Codierern (Alpha mit 2 Codierern möglich, aber schwächer interpretierbar).
 6. **Reliabilität & Prüfung**: Stichprobenquote, Dissens-Fälle einschließen ja/nein, Blindmodus, Wiederholungsläufe k.
 7. **Auswertung**: Zeiteinheit, Datumsfeld, externe Zeitreihen (CSV-Upload mit Spalten-Mapping), Exportformate. Abschluss: Zusammenfassung + geschätzte Kosten pro Modell (siehe 8.4) → „Projekt startklar".
@@ -211,6 +220,8 @@ Strategien: `ganzer_text` (1 Dokument = 1 Segment), `absaetze` (an Absatzgrenzen
 
 Bei großen Korpora wird nicht jedes Segment codiert: Stufe 1 Schlagwort-Vorfilter (billig, hoher Recall), Stufe 2 billiges LLM bestätigt Relevanz (ja/nein + Beleg). Ergebnis in `segments.relevant` + Herkunft. Nicht-relevante Segmente bleiben in der DB (Salienz-Messung: Anteil relevanter Segmente pro Zeiteinheit ist selbst eine Kennzahl — im Referenzprojekt die Salienz-Dimension).
 
+**Filter-Validierung (Pflicht bei aktivem Filter):** Die Prüfliste enthält zusätzlich ein Zufallssample verworfener Segmente (`stratum=gefiltert`; Default 5 % der Verworfenen, min. 30); menschliche Codierer beurteilen deren Relevanz blind. Daraus schätzt `analyze` die False-Negative-Quote des Filters und weist sie im Reliabilitäts- und Methodenbericht aus. Ohne diese Schätzung wäre der Filter ein unkontrollierter blinder Fleck: eine KI entschiede unbeobachtet, welche Stellen nie codiert werden.
+
 ### 8.4 Codierung
 
 - **Prompt-Bau**: System-Prompt = Rolle („Du bist ein Codierer in einer wissenschaftlichen Inhaltsanalyse…") + `kontext` + vollständiges Codebuch (Definitionen, Abgrenzungsregeln, Ankerbeispiele). User-Prompt = Segment (+ optional gekürzter Dokumentkontext: Titel, Datum, umgebende Sätze). Erzwungene JSON-Antwort:
@@ -224,18 +235,21 @@ Bei großen Korpora wird nicht jedes Segment codiert: Stufe 1 Schlagwort-Vorfilt
 - **Ausführung**: Thread-Pool pro API mit `max_parallel`; Retry mit exponentiellem Backoff bei 429/5xx (max. 5 Versuche); jedes Ergebnis sofort committed; Fortschrittsbalken pro Modell in UI und CLI. Resume über UNIQUE-Constraint.
 - **Kostenschätzung vor dem Lauf**: Tokens ≈ Zeichen/4 für Prompt+Codebuch+Segment, × Segmentzahl × Modelle × k; Preise pro Modell optional in Config. Anzeige vor Start, Abbruch bei `kostenlimit_eur`.
 - **Temperature 0** als Default; Hinweis in Doku, dass LLMs trotzdem nicht perfekt deterministisch sind — deshalb ist k>1 (Wiederholungen) als Intra-Coder-Reliabilitätsmessung vorgesehen.
+- **Reproduzierbarkeits-Logging**: `seed` wird gesetzt und in `coders.params_json` persistiert, wo der Provider es unterstützt; bei Ollama zusätzlich Modell-Digest und Quantisierung (beim Lauf-Start abgefragt). Doku empfiehlt für publikationskritische Läufe offene, lokal versionierte Modelle sowie ein mitvalidiertes Open-Weight-Backup-Modell (API-Modelle können still verändert oder abgeschaltet werden).
 
 ### 8.5 Pilotmodus (Pflicht-Empfehlung im UI-Flow)
 
-Vor der Vollcodierung: Zufallssample (Default 30 Segmente) → alle Modelle codieren → UI zeigt Alpha, Konfusionsmatrix und alle Dissens-Fälle nebeneinander (Segment, Labels, Begründungen). Nutzer verbessert Codebuch (typisch: Abgrenzungsregeln schärfen) → neue Prompt-Version → Pilot wiederholen. Erst danach Button „Vollcodierung starten". Das UI erzwingt den Pilot nicht hart, rät aber deutlich dazu (Standard guter Inhaltsanalyse: Codebuch-Erprobung vor Feldphase).
+Vor der Vollcodierung: Zufallssample (Default 30 Segmente) → alle Modelle codieren → UI zeigt Alpha, Konfusionsmatrix und alle Dissens-Fälle nebeneinander (Segment, Labels, Begründungen). Nutzer verbessert Codebuch (typisch: Abgrenzungsregeln schärfen) → neue Prompt-Version → Pilot wiederholen. Erst danach Button „Vollcodierung starten". Das UI erzwingt den Pilot nicht hart, rät aber deutlich dazu (Standard guter Inhaltsanalyse: Codebuch-Erprobung vor Feldphase). Optionale Pilot-Diagnostik **Reihenfolge-Test** (UI-Schalter / CLI-Flag `--reihenfolge-test`): codiert das Pilotsample zusätzlich mit zufällig permutierter Kategorien-Reihenfolge im Prompt und zeigt Verteilungsverschiebungen (Positions-Bias-Check). Gilt nur für nominale Variablen (bei Ordinalskalen ist die Reihenfolge inhaltlich bedeutsam und bleibt fix); rein diagnostisch, fließt nie in Auswertungen ein.
 
 ### 8.6 Manuelle Prüfung (Blindcodierung)
 
-Stichprobe: geschichtete Zufallsauswahl über den Zeitraum (Default `stichprobe_prozent`), optional plus alle Dissens-Fälle (getrennt ausgewiesen, da nicht zufällig!). UI-Seite zeigt Segment + Dokumentkontext **ohne** Modell-Labels; Nutzer codiert alle Variablen per Klick; Speicherung als Human-Coder. Mehrere menschliche Codierer möglich (Name wählbar). Export/Import der Prüfliste als CSV für Offline-Codierung.
+Stichprobe: geschichtete Zufallsauswahl über den Zeitraum; Umfang = Maximum aus `stichprobe_prozent` und `stichprobe_min_n` (Warnung bei voraussichtlich <20 Fällen pro Kategorie und bei <2 menschlichen Codierern). Optional plus alle Dissens-Fälle (`stratum=dissens`, getrennt ausgewiesen, da nicht zufällig!); bei aktivem Relevanzfilter zusätzlich `stratum=gefiltert` (siehe 8.3). Mehrere menschliche Codierer möglich (Name wählbar).
+
+**Blindcodierungs-UI (M3, verbindliches Design):** Geführter Karten-Flow, ein Prüfsegment pro Ansicht: Segmenttext groß; Dokumentkontext (Titel, Datum, umgebender Text) einklappbar darüber; pro Variable die Kategorien als Buttons mit Label und Kurzdefinition (Hover); Codebuch (Definitionen, Abgrenzungsregeln, Ankerbeispiele) permanent in einer Seitenleiste. Ein Klick pro Variable; sind alle Variablen codiert, automatischer Sprung zum nächsten Segment; Tastatur-Shortcuts (Kategorienwerte); Fortschrittsanzeige; Pause/Resume (Stand persistiert). Codierer-Auswahl beim Start, Segmentreihenfolge randomisiert, keinerlei Modell-Labels oder -Hinweise sichtbar. Pro Segment optional: Kommentar (→ `codings.rationale` des Human-Coders), „Unsicher"-Flag und „Fund melden" (relevante Stelle im umgebenden Kontext, die nicht im Sample ist oder vom Relevanzfilter verworfen wurde) → additive Tabelle `notizen(id, segment_id, coder_id, typ CHECK IN ('unsicher','fund'), text, created_at)` (Migrationsnotiz in `docs/dev/ENTSCHEIDUNGEN.md`; codings-Schema unangetastet). Trennung Blind vs. Review: Report-/Dissens-Ansichten (8.8) sind separate Seiten; die App warnt beim Wechsel Report → Blindcodierung; die Regel „wer Modell-Labels eines Segments gesehen hat, codiert es nicht mehr blind" steht verbindlich in `docs/methode.md` (technisch über Sitzungen hinweg nicht erzwingbar). Export/Import der Prüfliste als CSV bleibt vollwertiger Parallelweg für Offline-Codierung.
 
 ### 8.7 Auswertung
 
-- **Reliabilität**: Krippendorff's Alpha (Messniveau aus Variablentyp: nominal/ordinal), gesamt und paarweise Coder-Matrix; Bootstrap-Konfidenzintervall (n=1000); Prozent-Übereinstimmung als Zweitmaß; Mensch × Modelle separat ausgewiesen; bei k>1 Intra-Coder-Alpha pro Modell. Getrennte Berechnung: nur Zufallsstichprobe (berichtbarer Wert) vs. inkl. Dissens-Fälle (nur diagnostisch).
+- **Reliabilität**: Krippendorff's Alpha (Messniveau aus Variablentyp: nominal/ordinal), gesamt und paarweise Coder-Matrix; Bootstrap-Konfidenzintervall (n=1000); Prozent-Übereinstimmung als Zweitmaß; bei k>1 Intra-Coder-Alpha pro Modell. **Primäre berichtbare Kennzahl ist Mensch×LLM auf der Zufallsstichprobe** (gesamt und je Modell); LLM×LLM wird als „Konsistenz zwischen Modellen" ausgewiesen, nie als Validitätsnachweis (korrelierte Fehler, siehe `docs/BELASTBARKEITS_REVIEW.md` §3); `analyze` warnt, wenn keine Human-Codings vorliegen. Zusätzlich je Modell gegen die Human-Codings: Konfusionsmatrix + Precision/Recall/F1 pro Kategorie. Getrennte Berechnung: nur Zufallsstichprobe (berichtbarer Wert) vs. inkl. Dissens-Fälle (nur diagnostisch).
 - **Konsenslabel**: pro Segment Modalwert (nominal) bzw. Median (ordinal) über die Modelle; Segmente ohne Mehrheit werden geflaggt. Konsens ist eine Zusatzspalte, ersetzt nie die Einzel-Codierungen.
 - **Aggregation** (nur bei `zeiteinheit != keine`): pro Zeiteinheit Mittelwert/Anteile je Variable + Salienz (Anteil relevanter Segmente) + Merge externer Zeitreihen auf die Zeiteinheit. Ohne Zeiteinheit entfallen `zeitreihe.csv` und der Merge ersatzlos; alle übrigen Outputs sind davon unabhängig.
 
@@ -254,12 +268,16 @@ log/                 # Rohantworten (JSONL pro Lauf), Config- und Codebuch-Snaps
 
 Alle CSVs UTF-8, Dezimalpunkt, ISO-Datum; zusätzlich Parquet.
 
+### 8.9 Prompt-Stabilitätsmodul (optional)
+
+`kodiak stability --projekt <name>`: erzeugt `stabilitaet.paraphrasen` Paraphrasen des System-Prompt-Gerüsts (Rollen- und Instruktionstext; **Codebuch-Definitionen, Kategorien, Abgrenzungsregeln und Ankerbeispiele bleiben wörtlich unverändert**), codiert ein Zufalls-Subsample von `stabilitaet.subsample_n` Segmenten mit jeder Paraphrase je aktivem Modell und berechnet Alpha über die Paraphrasen (Inter-Prompt-Reliabilität, vgl. Barrie/Palaiologou/Törnberg 2024). Die Paraphrasen erzeugt einmalig das erste aktive Modell; sie werden gespeichert und sind vor dem Lauf editierbar. Jede Paraphrase wird als eigene `prompt_version` persistiert — ihr Hash entspricht nie dem des aktiven Codebuch+Templates, daher bleiben diese Codierungen von `analyze`/Export automatisch ausgeschlossen. Ergebnis: eigener Abschnitt „Prompt-Stabilität" im Reliabilitätsbericht (diagnostisch). Strikt optional — kein Schritt des Standard-Workflows; die UI bietet das Modul unter „Erweitert" an.
+
 ## 9. Wissenschaftliche Standards
 
-- **Methodenbericht** (auto-generiert, MD): Datenquelle + Abrufdatum, n Dokumente/Segmente, Filterkriterien und -quoten, alle Modelle mit exakter Modell-ID und Parametern, Prompt-Versions-Hashes mit Zeitstempeln, k, Stichprobendesign, alle Alpha-Werte mit CI und n, Invalid-/Beleg-Fehlerquoten pro Modell, Limitationen-Textbaustein (Nicht-Determinismus, Modell-Bias, Trainingsdaten-Kontamination). Direkt als Methodenkapitel-Grundlage/Anhang nutzbar.
+- **Methodenbericht** (auto-generiert, MD): Datenquelle + Abrufdatum, n Dokumente/Segmente, Filterkriterien, -quoten und False-Negative-Schätzung (8.3), alle Modelle mit exaktem Modellversions-String, Provider, Zugriffsart, Parametern, Seeds und (Ollama) Digest/Quantisierung, Lauf-Zeiträume, **alle** Prompt-Versionen inkl. Pilot-Iterationen (Hashes, Zeitstempel, ggf. Pilot-Alpha — dokumentiert den Suchprozess gegen den Verdacht selektiven Berichtens), k, Stichprobendesign inkl. `stichprobe_min_n` und Ziehungswahrscheinlichkeiten (anschlussfähig an DSL-Biaskorrektur), alle Alpha-Werte mit CI und n (Mensch×LLM als primäre Kennzahl, LLM×LLM als Konsistenz), Konfusionsmatrizen + Precision/Recall/F1 pro Kategorie je Modell, Invalid-/Beleg-Fehlerquoten pro Modell, Datenschutz-Absatz (welche Daten an welchen Anbieter übermittelt wurden), Limitationen-Textbaustein (Nicht-Determinismus bei API-Modellen, korrelierte Fehler zwischen LLMs, Trainingsdaten-Kontamination, Downstream-Bias mit DSL-Verweis, Modell-Deprecation). Direkt als Methodenkapitel-Grundlage/Anhang nutzbar. Der Bericht wird in der eingestellten Sprache erzeugt (`sprache`) — für die BA also deutsch, für Publikationen englisch.
 - **Vollarchivierung**: Rohantworten, Config- und Codebuch-Snapshots pro Lauf in `log/` — jede Zahl im Datensatz ist bis zur API-Antwort rückverfolgbar.
 - **Trennung berichtbar/diagnostisch**: Reliabilitätswerte aus Zufallsstichproben klar getrennt von Dissens-Analysen.
-- **Kein Überverkauf**: Keine Konfidenz-Selbsteinschätzung der Modelle im Default (schlecht kalibriert); Konsenslabel als abgeleitete Größe gekennzeichnet.
+- **Kein Überverkauf**: Keine Konfidenz-Selbsteinschätzung der Modelle im Default (schlecht kalibriert); Konsenslabel als abgeleitete Größe gekennzeichnet. LLM×LLM-Übereinstimmung wird nirgends als Validitäts- oder Reliabilitätsnachweis formuliert (immer „Konsistenz zwischen Modellen").
 
 ## 10. Fehlerbehandlung & Edge Cases
 
@@ -267,7 +285,7 @@ API nicht erreichbar → Lauf pausiert nach max. Retries, Status im Dashboard, R
 
 ## 11. Tests
 
-- Unit: Alpha-Berechnung gegen publizierte Referenzwerte (Krippendorff-Lehrbuchbeispiele); Beleg-Normalisierung; Importer gegen Fixture-Dateien (inkl. echtem Bundestags-XML-Ausschnitt); Config-Validierung (fehlerhafte YAMLs → verständliche Meldungen).
+- Unit: Alpha-Berechnung gegen publizierte Referenzwerte (Krippendorff-Lehrbuchbeispiele); Beleg-Normalisierung; Importer gegen Fixture-Dateien (inkl. echtem Bundestags-XML-Ausschnitt); Config-Validierung (fehlerhafte YAMLs → verständliche Meldungen). Ab M3/M4 zusätzlich: Konfusionsmatrix/Precision/Recall/F1 gegen handgerechnete Referenzfälle; Stichprobenziehung mit `stichprobe_min_n`- und `gefiltert`-Logik; `notizen`-Tabelle; False-Negative-Schätzung; Stabilitätsmodul mit Mock-LLM.
 - Integration: Mock-LLM (deterministische Fake-Antworten) → kompletter Durchlauf Import→Export auf `examples/`-Daten; prüft DB-Zustand, Resume-Verhalten, Report-Generierung.
 - `examples/` dient zugleich als manueller Smoke-Test und README-Tutorial („in 10 Minuten zum ersten Alpha").
 
@@ -276,7 +294,7 @@ API nicht erreichbar → Lauf pausiert nach max. Retries, Status im Dashboard, R
 Die README ist ein eigenes Deliverable mit Anspruch: **auch technisch wenig versierte Nutzer müssen dem gesamten Prozess folgen können.** Anforderungen:
 
 - **Aufbau**: Kurzbeschreibung mit Workflow-Grafik (SVG, eingecheckt unter `docs/assets/`) ganz oben → „Was du brauchst" (Checkliste: Python, mind. eine API oder Ollama) → Installation in nummerierten Einzelschritten mit exakten Befehlen zum Kopieren, getrennt für Windows/macOS → Schritt-für-Schritt-Anleitung entlang des Onboardings, **jeder Schritt mit Screenshot** der UI → „In 10 Minuten zum ersten Ergebnis"-Tutorial mit dem `examples/`-Projekt.
-- **Sprache**: Deutsch, kein unerklärter Jargon; Fachbegriffe (Codebuch, Segment, Krippendorff's Alpha, API-Key, Prompt) in einem kurzen Glossar erklärt.
+- **Sprache**: README und Doku bilingual — englische Hauptfassung (internationale Adoption, Journal-Review), deutsche Vollfassung verlinkt; kein unerklärter Jargon; Fachbegriffe (Codebuch, Segment, Krippendorff's Alpha, API-Key, Prompt) in einem kurzen Glossar erklärt.
 - **Grafiken**: Workflow-Diagramm (Datenquelle → Import → Codierung durch n Modelle → Prüfung → Auswertung → Outputs), Screenshot je Onboarding-Schritt, Beispiel eines fertigen HTML-Reports, Beispiel des Reliabilitätsberichts.
 - **FAQ & Troubleshooting**: häufige Fehler mit Lösung (Verbindungstest rot, Ollama nicht gestartet, `.env` fehlt, Kostenfragen, „Welche Datei gehört in welchen Ordner?").
 - **Wissenschaftlicher Teil** (separate Seite `docs/methode.md`): was das Tool methodisch tut und was nicht, wie Alpha zu interpretieren ist, Zitiervorschlag, Limitationen.
@@ -285,16 +303,16 @@ Die README ist ein eigenes Deliverable mit Anspruch: **auch technisch wenig vers
 ## 13. Implementierungsreihenfolge
 
 1. **M1 — Kern ohne UI**: db, config, generic_csv-Importer, Segmentierung (ganzer_text/absaetze), Prompt-Bau, Codierung mit Validierung/Resume, Alpha, CSV-Export, CLI. *Danach ist das Tool bereits wissenschaftlich nutzbar.*
-2. **M2 — UI**: Onboarding-Wizard, Dashboard, Lauf-Fortschritt, Verbindungstests.
-3. **M3 — Prüfung & Reports**: Blindcodierungs-UI, HTML-Dokumentreports, Reliabilitätsbericht, Pilotmodus.
-4. **M4 — Referenzprojekt**: bundestag_opendata-Importer, Relevanzfilter, Zeitaggregation + externe Reihen, Methodenbericht.
-5. **M5 — Härtung & Doku**: Tests, Kostenschätzung, docx/txt-Importer, README mit Screenshots und Grafiken (Abschnitt 12), Beispielprojekt, Lizenz (MIT).
+2. **M2 — UI**: i18n-Infrastruktur (`kodiak/i18n.py`, Katalog EN/DE, `sprache`-Config + UI-Umschalter, Migration der deutschen M1-CLI-/Fehlertexte in den Katalog; dabei auch die M1-Tests umstellen, die deutsche Meldungstexte asserten — künftig gegen Katalog-Keys bzw. EN-Referenztexte testen), Onboarding-Wizard, Dashboard, Lauf-Fortschritt, Verbindungstests.
+3. **M3 — Prüfung & Reports**: Blindcodierungs-UI (Karten-Flow, 8.6) inkl. `notizen`-Tabelle, HTML-Dokumentreports, Reliabilitätsbericht inkl. Konfusionsmatrix + Precision/Recall/F1 pro Kategorie (8.7), `stichprobe_min_n` + Warnungen, Pilotmodus inkl. optionalem Reihenfolge-Test (8.5).
+4. **M4 — Referenzprojekt**: bundestag_opendata-Importer, Relevanzfilter inkl. Pflicht-Validierung (8.3), Zeitaggregation + externe Reihen, erweiterter Methodenbericht (9), Reproduzierbarkeits-Logging (Seed, Ollama-Digest; 8.4).
+5. **M5 — Härtung & Doku**: Tests, Kostenschätzung, docx/txt-Importer, Prompt-Stabilitätsmodul (8.9), README mit Screenshots und Grafiken (Abschnitt 12, bilingual DE/EN), Beispielprojekt, Publikationsvorbereitung nach `docs/PUBLIKATIONSPLAN.md` (pyproject/PyPI, CITATION.cff, Zenodo-DOI, CI), Lizenz (MIT).
 
 Geschätzter Umfang: M1 ~2–3 Tage, M2–M3 ~3–4 Tage, M4–M5 ~2–3 Tage (KI-gestützte Entwicklung).
 
 ## 14. Nicht-Ziele (v1)
 
-Kein Multi-User/Server-Betrieb, keine Cloud-Speicherung, kein Fine-Tuning, keine automatische Codebuch-Generierung, kein PDF-Import (v2), keine LLM-Segmentierung (v2), keine Statistik über deskriptive Kennzahlen hinaus (Regressionen etc. macht der Nutzer in R/Python auf Basis der Exporte).
+Kein Multi-User/Server-Betrieb, keine Cloud-Speicherung, kein Fine-Tuning, keine automatische Codebuch-Generierung, kein PDF-Import (v2), keine LLM-Segmentierung (v2), keine Statistik über deskriptive Kennzahlen hinaus (Regressionen etc. macht der Nutzer in R/Python auf Basis der Exporte). Kein freies Span-Codieren durch Codierer (Unitizing-Problem; Einheiten sind deterministisch segmentiert — bewusste Designentscheidung, siehe `docs/dev/ENTSCHEIDUNGEN.md`, 2026-07-05).
 
 ## 15. Akzeptanzkriterien
 
@@ -307,3 +325,7 @@ Kein Multi-User/Server-Betrieb, keine Cloud-Speicherung, kein Fine-Tuning, keine
 7. Neues Projekt mit anderem Codebuch + CSV-Daten ist ohne Codeänderung durchführbar.
 8. Ein Projekt ohne Datumsangaben und ohne Zeitaggregation (reiner Codier- und Reliabilitätslauf, z. B. Tweets) läuft vollständig durch; keine Zeitreihen-Einstellung ist dafür erforderlich.
 9. Eine technisch unerfahrene Testperson kann allein mit der README von der Installation bis zum ersten Ergebnis auf den Beispieldaten kommen.
+10. `analyze` weist Mensch×LLM als primäre berichtbare Kennzahl aus, bezeichnet LLM×LLM als „Konsistenz zwischen Modellen" und warnt, wenn keine Human-Codings vorliegen.
+11. Der Reliabilitätsbericht enthält je Modell Konfusionsmatrix und Precision/Recall/F1 pro Kategorie gegen die Human-Codings der Zufallsstichprobe (sobald Human-Codings existieren).
+12. Bei aktivem Relevanzfilter erzeugt der Workflow eine False-Negative-Schätzung aus `stratum=gefiltert`; liegt keine vor, weisen Reliabilitäts- und Methodenbericht ausdrücklich darauf hin.
+13. Sprachumschaltung: mit `sprache: en` sind sämtliche UI-, CLI- und Report-Texte englisch, mit `sprache: de` deutsch; fehlende Katalog-Einträge fallen sichtbar auf Englisch zurück (kein Crash).
