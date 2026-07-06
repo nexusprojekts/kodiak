@@ -1,4 +1,4 @@
-"""CLI: init | import | segment | code | pilot | review | analyze.
+"""CLI: init | import | segment | filter | code | pilot | review | analyze.
 
 The command-line interface wires the pipeline together as thin adapters over
 :mod:`kodiak.workflow` (the shared orchestration layer that the Streamlit UI
@@ -168,6 +168,56 @@ def cmd_segment(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# filter
+# --------------------------------------------------------------------------- #
+def _make_filter_progress_callback():
+    """Return a stdout progress callback for the relevance filter (single line)."""
+
+    def _progress(p) -> None:  # p: relevance.FilterProgress
+        sys.stdout.write(
+            "\r" + t("cli.filter.progress", done=p.done, total=p.total)
+        )
+        sys.stdout.flush()
+
+    return _progress
+
+
+def cmd_filter(args: argparse.Namespace) -> int:
+    """Run the two-stage relevance filter over all segments (``--mock`` forces mock)."""
+    paths = _resolve_paths(args)
+    config = load_config(paths.config_yaml)
+    set_language(config.sprache)
+    codebuch = load_codebuch(paths.codebuch_yaml)
+
+    db = _open_db(paths)
+    try:
+        result = workflow.run_filter(
+            db,
+            config,
+            codebuch,
+            env=os.environ,
+            progress=_make_filter_progress_callback(),
+            force_mock=args.mock,
+            alle=args.alle,
+            log_dir=paths.log,
+        )
+    finally:
+        db.close()
+
+    print()  # terminate the progress line
+    print(
+        t(
+            "cli.filter.done",
+            n_relevant=result.n_relevant,
+            n_irrelevant=result.n_irrelevant,
+            n_fehler=result.n_fehler,
+            n_uebersprungen=result.n_uebersprungen,
+        )
+    )
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # code
 # --------------------------------------------------------------------------- #
 def _make_progress_callback():
@@ -208,6 +258,7 @@ def cmd_code(args: argparse.Namespace) -> int:
             env=os.environ,
             progress=_make_progress_callback(),
             force_mock=args.mock,
+            log_dir=paths.log,
         )
     finally:
         db.close()
@@ -418,6 +469,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             codebuch,
             codebuch_raw=codebuch_raw,
             ergebnisse=paths.ergebnisse,
+            project_dir=paths.root,
         )
     finally:
         db.close()
@@ -427,6 +479,25 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         print(warning, file=sys.stderr)
     for title, report in result.reports:
         _print_report(title, report)
+
+    # M4: false-negative estimate of the relevance filter. With an estimate the
+    # figures go to stdout; otherwise, while the filter is active, the missing-
+    # estimate blind-spot hint is a warning on stderr (report.fn_hinweis).
+    if result.fn_schaetzung is not None:
+        fn = result.fn_schaetzung
+        print(
+            "\n"
+            + t(
+                "cli.analyze.fn_quote",
+                quote=f"{fn['fn_quote'] * 100:.1f} %",
+                n_relevant=fn["n_relevant_laut_mensch"],
+                n_bewertet=fn["n_bewertet"],
+                ci_low=f"{fn['ci_low']:.3f}",
+                ci_high=f"{fn['ci_high']:.3f}",
+            )
+        )
+    elif config.relevanzfilter.aktiv:
+        print(t("report.fn_hinweis"), file=sys.stderr)
 
     # Confusion vs. human codings (only present with a coded random sample).
     if result.confusion:
@@ -450,6 +521,10 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     print(f"\n{t('cli.analyze.exports_written')}")
     for p in result.export_paths:
         print(f"  {p}")
+    if result.zeitreihe_pfad is not None:
+        print(f"  {result.zeitreihe_pfad}")
+    if result.methodenbericht_pfad is not None:
+        print(f"  {result.methodenbericht_pfad}")
     if result.report_html is not None:
         print(
             t(
@@ -496,6 +571,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_segment = sub.add_parser("segment", help=t("cli.args.segment"))
     _add_project_options(p_segment)
     p_segment.set_defaults(func=cmd_segment)
+
+    p_filter = sub.add_parser("filter", help=t("cli.filter.help"))
+    _add_project_options(p_filter)
+    p_filter.add_argument("--mock", action="store_true", help=t("cli.args.mock"))
+    p_filter.add_argument(
+        "--alle", action="store_true", help=t("cli.args.filter_alle")
+    )
+    p_filter.set_defaults(func=cmd_filter)
 
     p_code = sub.add_parser("code", help=t("cli.args.code"))
     _add_project_options(p_code)

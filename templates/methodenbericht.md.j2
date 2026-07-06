@@ -1,0 +1,129 @@
+# {{ t("report.methode.titel") }}
+
+{{ t("report.methode.generiert", datum=datum) }}
+
+## {{ t("report.methode.h_daten") }}
+
+- {{ t("report.methode.daten_quelle", importer=importer) }}
+{% if params %}
+- {{ t("report.methode.daten_params", params=params) }}
+{% endif %}
+- {{ t("report.methode.daten_zeitraum", von=von, bis=bis) }}
+- {{ t("report.methode.daten_n", n_dokumente=n_dokumente, n_segmente=n_segmente, strategie=strategie) }}
+
+## {{ t("report.methode.h_filter") }}
+
+{% if not filter_aktiv %}
+{{ t("report.methode.filter_inaktiv") }}
+{% else %}
+{{ t("report.methode.filter_aktiv", methode=filter.methode, n_relevant=filter.n_relevant, n_gesamt=filter.n_gesamt, quote=filter.quote, n_irrelevant=filter.n_irrelevant) }}
+{% if filter.schlagwoerter %}
+
+{{ t("report.methode.filter_schlagwoerter", liste=filter.schlagwoerter) }}
+{% endif %}
+{% if filter.modell %}
+
+{{ t("report.methode.filter_modell", modell=filter.modell) }}
+{% endif %}
+{% if fn_schaetzung %}
+
+**{{ t("report.fn_titel") }}**
+
+{{ t("report.fn_schaetzung", quote=fn_schaetzung.quote, n_relevant=fn_schaetzung.n_relevant, n_bewertet=fn_schaetzung.n_bewertet, ci_low=fn_schaetzung.ci_low, ci_high=fn_schaetzung.ci_high, n_codierer=fn_schaetzung.n_codierer, n_stichprobe=fn_schaetzung.n_stichprobe, n_verworfen=fn_schaetzung.n_verworfen) }}
+{% elif fn_hint %}
+
+{{ t("report.fn_hinweis") }}
+{% endif %}
+{% endif %}
+
+## {{ t("report.methode.h_modelle") }}
+
+| {{ t("report.methode.mod_name") }} | {{ t("report.methode.mod_provider") }} | {{ t("report.methode.mod_id") }} | {{ t("report.methode.mod_params") }} | {{ t("report.methode.mod_runs") }} |
+| --- | --- | --- | --- | --- |
+{% for c in coders %}
+| {{ c.name }} | {{ c.provider }} | {{ c.model }} | {{ c.params }} | {{ c.runs }} |
+{% endfor %}
+
+## {{ t("report.methode.h_prompts") }}
+
+{{ t("report.methode.prompts_hinweis") }}
+
+| {{ t("report.prompt_version") }} | {{ t("report.erstellt") }} | n |
+| --- | --- | --- |
+{% for pv in prompt_versions %}
+| {{ pv.hash12 }}{% if pv.aktiv %} ({{ t("report.methode.prompt_aktiv") }}){% endif %} | {{ pv.created_at }} | {{ pv.n_codings }} |
+{% endfor %}
+
+## {{ t("report.methode.h_codierung") }}
+
+{{ t("report.methode.codierung_text", k=k) }}
+
+## {{ t("report.methode.h_stichprobe") }}
+
+{% if sample is none %}
+{{ t("report.methode.stichprobe_fehlt") }}
+{% else %}
+{{ t("report.methode.stichprobe_design", n_zufall=sample.n_zufall, p_zufall=sample.p_zufall, prozent=sample.prozent, min_n=sample.min_n) }}
+{% if sample.n_dissens > 0 %}
+
+{{ t("report.methode.stichprobe_dissens", n_dissens=sample.n_dissens) }}
+{% endif %}
+{% if sample.n_gefiltert > 0 %}
+
+{{ t("report.methode.stichprobe_gefiltert", n_gefiltert=sample.n_gefiltert, p_gefiltert=sample.p_gefiltert) }}
+{% endif %}
+{% endif %}
+
+## {{ t("report.methode.h_reliabilitaet") }}
+
+{{ t("report.methode.rel_hinweis") }}
+{% for b in rel_blocks %}
+
+### {{ b.label }}
+
+scope: {{ b.scope }} · coder_group: {{ b.coder_group }} · segment_set: {{ b.segment_set }} · n = {{ b.n_segmente }}
+
+| {{ t("report.spalte.variable") }} | {{ t("report.spalte.alpha") }} | {{ t("report.spalte.ci") }} | {{ t("report.spalte.prozent") }} |
+| --- | --- | --- | --- |
+{% for v in b.variables %}
+| {{ v.name }} | {{ v.alpha }} | {{ v.ci }} | {{ v.prozent }} |
+{% endfor %}
+{% endfor %}
+
+## {{ t("report.methode.h_invalid") }}
+
+| {{ t("report.spalte.coder") }} | {{ t("report.spalte.typ") }} | {{ t("report.spalte.n_valid") }} | {{ t("report.spalte.n_invalid") }} | {{ t("report.spalte.quote") }} |
+| --- | --- | --- | --- | --- |
+{% for s in coder_stats %}
+| {{ s.name }} | {{ s.typ }} | {{ s.n_valid }} | {{ s.n_invalid }} | {{ s.quote }} |
+{% endfor %}
+
+## {{ t("report.methode.h_zeitreihe") }}
+
+{% if zeitreihe_aktiv %}
+{{ t("report.methode.zeitreihe_text", zeiteinheit=zeiteinheit, reihen=reihen) }}
+{% else %}
+{{ t("report.methode.zeitreihe_keine") }}
+{% endif %}
+
+## {{ t("report.methode.h_datenschutz") }}
+
+{{ t("report.methode.datenschutz_text", liste=provider_liste) }}
+
+## {{ t("report.methode.h_repro") }}
+
+{{ t("report.methode.repro_text") }}
+{% if ollama_coders %}
+
+{% for o in ollama_coders %}
+- {{ t("report.methode.repro_ollama", name=o.name, digest=o.digest, quant=o.quant) }}
+{% endfor %}
+{% endif %}
+
+## {{ t("report.methode.h_limitationen") }}
+
+- {{ t("report.methode.lim_1") }}
+- {{ t("report.methode.lim_2") }}
+- {{ t("report.methode.lim_3") }}
+- {{ t("report.methode.lim_4") }}
+- {{ t("report.methode.lim_5") }}

@@ -56,7 +56,12 @@
 </div>
 {% endif %}
 
-{% if fn_hint %}
+{% if fn_schaetzung %}
+<div class="box info">
+  <strong>{{ t("report.fn_titel") }}</strong>
+  <p>{{ t("report.fn_schaetzung", quote=fn_schaetzung.quote, n_relevant=fn_schaetzung.n_relevant, n_bewertet=fn_schaetzung.n_bewertet, ci_low=fn_schaetzung.ci_low, ci_high=fn_schaetzung.ci_high, n_codierer=fn_schaetzung.n_codierer, n_stichprobe=fn_schaetzung.n_stichprobe, n_verworfen=fn_schaetzung.n_verworfen) }}</p>
+</div>
+{% elif fn_hint %}
 <div class="box hint">{{ t("report.fn_hinweis") }}</div>
 {% endif %}
 

@@ -156,3 +156,46 @@ def test_m3_spot_check_keys_exist():
         "ui.wizard.step4.mehrfach_erzeugt",
     ):
         assert key in i18n.CATALOG, f"expected M3 key {key} missing"
+
+
+def test_m4_new_keys_present_and_resolve_both_languages():
+    """A representative sample of the M4_CONTRACT §9 keys resolves in EN and DE.
+
+    The generic EN/DE-parity and placeholder-parity invariants above validate
+    the full set automatically; this spot-checks presence and non-emptiness.
+    """
+    keys = (
+        "error.config.gefiltert_prozent",
+        "error.config.gefiltert_min_n",
+        "error.config.variable_name_reserved",
+        "error.filter.nicht_aktiv",
+        "error.filter.provider",
+        "cli.filter.done",
+        "cli.args.filter_alle",
+        "error.coding.filter_ausstehend",
+        "error.coding.keine_relevanten",
+        "error.importers.btp.keine_dateien",
+        "ui.review.relevanz_frage",
+        "ui.dashboard.card_filter.status",
+        "ui.wizard.step6.gefiltert_prozent",
+        "cli.analyze.fn_quote",
+        "report.fn_titel",
+        "report.fn_schaetzung",
+        "report.methode.titel",
+        "report.methode.rel_hinweis",
+        "ui.results.zeitreihe",
+        "ui.results.methodenbericht",
+        "workflow.analyze.warn_undatiert",
+        "error.aggregate.reihe_format",
+    )
+    for key in keys:
+        assert key in i18n.CATALOG, f"missing M4 key {key}"
+        for lang in ("en", "de"):
+            i18n.set_language(lang)
+            assert i18n.CATALOG[key][lang].strip(), f"{key} empty in {lang}"
+
+
+def test_m4_invalid_stratum_lists_gefiltert():
+    entry = i18n.CATALOG["cli.review.invalid_stratum"]
+    assert "gefiltert" in entry["en"]
+    assert "gefiltert" in entry["de"]

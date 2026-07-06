@@ -29,11 +29,13 @@ from streamlit.testing.v1 import AppTest
 
 from kodiak import workflow
 from kodiak.config import (
+    RELEVANZ_VARIABLE,
     Config,
     ImportConfig,
     ModellConfig,
     ProjektConfig,
     PruefungConfig,
+    RelevanzfilterConfig,
     init_project,
     load_codebuch,
     load_config,
@@ -92,6 +94,61 @@ def _prepare_project(tmp_path: Path, *, min_n: int = 3):
     try:
         workflow.run_import(db, config, project_dir=paths.root)
         workflow.run_segment(db, config)
+    finally:
+        db.close()
+    return paths
+
+
+def _prepare_filter_project(tmp_path: Path, *, min_n: int = 3):
+    """Like ``_prepare_project`` but with the relevance filter active.
+
+    All segments are marked relevant (via ``db.set_relevance``) so the review
+    sample can be drawn (``offen`` must be 0), and the drawn sample is written.
+    Each card in the review flow then opens with the relevance question.
+    """
+    root = tmp_path / "projekte" / "beispiel"
+    paths = init_project(str(root))
+
+    shutil.copy(
+        _EXAMPLES / "beispiel_daten.csv", paths.eingang / "beispiel_daten.csv"
+    )
+    shutil.copy(_EXAMPLES / "beispiel_codebuch.yaml", paths.codebuch_yaml)
+
+    config = Config(
+        sprache="en",
+        projekt=ProjektConfig(name="beispiel", beschreibung="original text"),
+        import_=ImportConfig(
+            importer="generic_csv",
+            params={
+                "datei": "daten/eingang/beispiel_daten.csv",
+                "spalten": {
+                    "id": "id",
+                    "text": "text",
+                    "datum": "datum",
+                    "meta": ["quelle"],
+                },
+            },
+        ),
+        modelle=[ModellConfig(name="mock-a", provider="mock")],
+        pruefung=PruefungConfig(stichprobe_prozent=0.0, stichprobe_min_n=min_n),
+        relevanzfilter=RelevanzfilterConfig(
+            aktiv=True, methode="schlagwoerter", schlagwoerter=["a"]
+        ),
+    )
+    save_config(config, paths.config_yaml)
+
+    db = Database(paths.db)
+    db.init_schema()
+    try:
+        workflow.run_import(db, config, project_dir=paths.root)
+        workflow.run_segment(db, config)
+        for row in db.iter_segments():
+            db.set_relevance(
+                segment_id=int(row["id"]), relevant=True, source="schlagwort"
+            )
+        workflow.draw_review_sample(
+            db, config, load_codebuch(paths.codebuch_yaml), ergebnisse=paths.ergebnisse
+        )
     finally:
         db.close()
     return paths
@@ -470,3 +527,128 @@ def test_pause_resume_preserves_progress_and_order(tmp_path):
 
     # The per-coder order is deterministic across sessions.
     assert _order_for(paths, "bob") == _order_for(paths, "bob")
+
+
+# --------------------------------------------------------------------------- #
+# M4 — relevance filter active: relevance question on every card
+# --------------------------------------------------------------------------- #
+def _relevanz_rows(paths, coder_name: str) -> list:
+    """Valid ``_relevanz`` human codings for ``coder_name`` (via the DB)."""
+    pv = _pv(paths)
+    db = _open(paths)
+    try:
+        coder_id = db.get_or_create_coder(type="human", name=coder_name)
+        return [
+            r
+            for r in db.codings_by_coder(coder_id=coder_id, prompt_version_id=pv)
+            if r["variable"] == RELEVANZ_VARIABLE and int(r["valid"]) == 1
+        ]
+    finally:
+        db.close()
+
+
+def test_filter_active_relevance_question_shown_first(tmp_path):
+    paths = _prepare_filter_project(tmp_path, min_n=3)
+
+    at = _app(paths)
+    at.run()
+    _start_coder(at, "anna")
+    assert not at.exception
+
+    # The relevance question (heading + hint) opens the card.
+    text = _all_text(at)
+    assert t("ui.review.relevanz_frage") in text
+    assert t("ui.review.relevanz_hinweis") in text
+    # Both verdict buttons carry the j/n keyboard-shortcut prefixes.
+    assert _button_prefixed(at, f"j{_SEP}") is not None
+    assert _button_prefixed(at, f"n{_SEP}") is not None
+    # No variable-category shortcut button until the segment is judged relevant.
+    labels = [b.label for b in at.button]
+    assert not any(str(lbl).startswith(f"0{_SEP}") for lbl in labels)
+
+
+def test_filter_active_ja_reveals_variables_and_persists_relevanz(tmp_path):
+    paths = _prepare_filter_project(tmp_path, min_n=3)
+
+    at = _app(paths)
+    at.run()
+    _start_coder(at, "anna")
+
+    # "Relevant" → the variable buttons (ordinal shortcut) appear; card stays.
+    _button_prefixed(at, f"j{_SEP}").set_value(True)
+    at.run()
+    assert not at.exception
+    assert _button_prefixed(at, f"0{_SEP}") is not None
+    assert at.session_state["review_pos"] == 0  # not advanced yet
+
+    # The verdict was persisted as a human coding value "1".
+    rel = _relevanz_rows(paths, "anna")
+    assert len(rel) == 1
+    assert rel[0]["value"] == "1"
+
+
+def test_filter_active_nein_skips_variables_advances_and_persists_zero(tmp_path):
+    paths = _prepare_filter_project(tmp_path, min_n=3)
+    order = _order_for(paths, "anna")
+
+    at = _app(paths)
+    at.run()
+    _start_coder(at, "anna")
+
+    # "Not relevant" → card complete, advance, persist value "0".
+    _button_prefixed(at, f"n{_SEP}").set_value(True)
+    at.run()
+    assert not at.exception
+    assert at.session_state["review_pos"] == 1  # advanced past the first card
+
+    rel = _relevanz_rows(paths, "anna")
+    assert len(rel) == 1
+    assert rel[0]["value"] == "0"
+    assert int(rel[0]["segment_id"]) == order[0]
+
+    # No codebook-variable codings were written for a "not relevant" card.
+    pv = _pv(paths)
+    db = _open(paths)
+    try:
+        coder_id = db.get_or_create_coder(type="human", name="anna")
+        rows = [
+            r
+            for r in db.codings_by_coder(coder_id=coder_id, prompt_version_id=pv)
+            if int(r["valid"]) == 1
+        ]
+    finally:
+        db.close()
+    assert all(r["variable"] == RELEVANZ_VARIABLE for r in rows)
+
+
+def test_filter_active_completion_after_all_nein(tmp_path):
+    paths = _prepare_filter_project(tmp_path, min_n=2)
+
+    at = _app(paths)
+    at.run()
+    _start_coder(at, "anna")
+
+    # Mark both cards "not relevant"; the sample is then fully judged.
+    _button_prefixed(at, f"n{_SEP}").set_value(True)
+    at.run()
+    _button_prefixed(at, f"n{_SEP}").set_value(True)
+    at.run()
+    assert not at.exception
+
+    assert t("ui.review.fertig", total=2) in [s.value for s in at.success]
+
+
+def test_filter_inactive_has_no_relevance_question(tmp_path):
+    # Regression: filter off → the M3 flow is unchanged (no relevance question).
+    paths = _prepare_project(tmp_path, min_n=3)
+    _draw_sample(paths)
+
+    at = _app(paths)
+    at.run()
+    _start_coder(at, "anna")
+    assert not at.exception
+
+    text = _all_text(at)
+    assert t("ui.review.relevanz_frage") not in text
+    labels = [str(b.label) for b in at.button]
+    assert not any(lbl.startswith(f"j{_SEP}") or lbl.startswith(f"n{_SEP}") for lbl in labels)

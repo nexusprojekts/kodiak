@@ -18,6 +18,7 @@ See docs/dev/M1_CONTRACT.md §3 (``test_integration.py``).
 from __future__ import annotations
 
 import json
+import os
 import random
 from pathlib import Path
 
@@ -26,7 +27,12 @@ import yaml
 
 from kodiak import cli, i18n, workflow
 from kodiak.coding import quote_in_segment
-from kodiak.config import load_codebuch, project_paths, read_codebuch_raw
+from kodiak.config import (
+    load_codebuch,
+    load_config,
+    project_paths,
+    read_codebuch_raw,
+)
 from kodiak.db import Database
 from kodiak.i18n import t
 from kodiak.prompts import prompt_version_hash, render_template_text
@@ -850,5 +856,308 @@ def test_m3_pre_schema_db_gains_notizen_on_open(tmp_path):
             segment_id=seg_id, coder_id=coder_id, typ="unsicher", text="hm"
         )
         assert [r["id"] for r in db.list_notizen(segment_id=seg_id)] == [nid]
+    finally:
+        db.close()
+
+
+# --------------------------------------------------------------------------- #
+# M4 — relevance filter + time series + methods report + reproducibility log
+# --------------------------------------------------------------------------- #
+# Keywords chosen so ~half of the 20 example texts hit ("Büro"/"remote"/
+# "Präsenz" as substrings): keyword misses are discarded outright (source
+# ``schlagwort``), keyword hits go to the deterministic mock relevance LLM
+# (~70 % kept). The mock is fully deterministic (sha256), so the split is stable:
+# 8 relevant / 12 discarded, leaving both a random (relevant) and a gefiltert
+# (discarded) stratum plus LLM-coder disagreement for the dissens stratum.
+_M4_KEYWORDS = ["Büro", "remote", "Präsenz"]
+
+
+def _build_m4_filter_project(
+    tmp_path: Path,
+    *,
+    zeiteinheit: str = "monat",
+    filter_aktiv: bool = True,
+    with_datum: bool = True,
+    stichprobe_prozent: float = 25.0,
+    stichprobe_min_n: int = 2,
+) -> Path:
+    """Scratch project copied from ``examples/`` with the relevance filter wired.
+
+    Two mock coders (``mock-a``/``mock-b``) supply LLM×LLM disagreement; a third
+    ``filter-mock`` model (``aktiv: false`` — never coded, only referenced by the
+    filter) drives the two-stage relevance filter through the deterministic
+    :class:`~kodiak.relevance.MockRelevanceLLM`. ``with_datum=False`` strips the
+    date mapping so the corpus is undated (AC #8).
+    """
+    root = tmp_path / "projekt"
+    (root / "ergebnisse").mkdir(parents=True, exist_ok=True)
+
+    spalten: dict = {"id": "id", "text": "text", "meta": ["quelle"]}
+    if with_datum:
+        spalten["datum"] = "datum"
+
+    config: dict = {
+        "sprache": "en",
+        "projekt": {"name": "m4-e2e"},
+        "import": {
+            "importer": "generic_csv",
+            "params": {
+                "datei": str((EXAMPLES / "beispiel_daten.csv").resolve()),
+                "spalten": spalten,
+            },
+        },
+        "segmentierung": {"strategie": "ganzer_text"},
+        "modelle": [
+            {"name": "mock-a", "provider": "mock"},
+            {"name": "mock-b", "provider": "mock"},
+            {"name": "filter-mock", "provider": "mock", "aktiv": False},
+        ],
+        "codierung": {"wiederholungen": 1},
+        "pruefung": {
+            "stichprobe_prozent": stichprobe_prozent,
+            "stichprobe_min_n": stichprobe_min_n,
+            "dissens_faelle_einschliessen": True,
+        },
+        "auswertung": {"zeiteinheit": zeiteinheit},
+    }
+    if filter_aktiv:
+        config["relevanzfilter"] = {
+            "aktiv": True,
+            "methode": "beides",
+            "schlagwoerter": _M4_KEYWORDS,
+            "modell": "filter-mock",
+        }
+    else:
+        config["relevanzfilter"] = {"aktiv": False}
+
+    (root / "config.yaml").write_text(
+        yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    (root / "codebuch.yaml").write_text(
+        (EXAMPLES / "beispiel_codebuch.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    return root
+
+
+def _segment_relevance(db_path: Path) -> dict[int, tuple]:
+    """Map ``segment_id -> (relevant, relevance_source)`` from the segments table."""
+    db = Database(db_path)
+    try:
+        return {
+            int(r["id"]): (r["relevant"], r["relevance_source"])
+            for r in db._conn.execute(
+                "SELECT id, relevant, relevance_source FROM segments"
+            ).fetchall()
+        }
+    finally:
+        db.close()
+
+
+def _fill_m4_pruefliste(pl: pd.DataFrame) -> pd.DataFrame:
+    """Simulate a blind human coder filling the check list (`_relevanz` + variables).
+
+    * ``gefiltert`` rows: the first two are judged relevant (``ja``), the rest not
+      relevant (``nein``) — variables stay empty. This yields a false-negative
+      estimate strictly inside ``(0, 1)`` and exercises both ``_relevanz`` values.
+    * one ``zufall`` row is judged ``nein`` with empty variables (a discarded
+      precision datapoint on the random stratum, and the "nein → variables empty"
+      import rule);
+    * every remaining ``zufall``/``dissens`` row is coded normally (``ja`` +
+      valid category values).
+    """
+    pl = pl.copy()
+    gef_ja = 0
+    zufall_nein_used = False
+    for idx, row in pl.iterrows():
+        stratum = row["stratum"]
+        if stratum == "gefiltert":
+            if gef_ja < 2:
+                pl.at[idx, "_relevanz"] = "ja"
+                gef_ja += 1
+            else:
+                pl.at[idx, "_relevanz"] = "nein"
+        elif stratum == "zufall" and not zufall_nein_used:
+            pl.at[idx, "_relevanz"] = "nein"  # variables must stay empty
+            zufall_nein_used = True
+        else:  # remaining zufall + all dissens rows: coded normally
+            pl.at[idx, "_relevanz"] = "ja"
+            pl.at[idx, "haltung"] = "1"
+            pl.at[idx, "fokus"] = "produktivitaet"
+    return pl
+
+
+def test_m4_e2e_filter_review_analyze(tmp_path):
+    """One flow: import → segment → filter → code → review → analyze (mock).
+
+    Exercises the full M4 surface — two-stage relevance filter, the three review
+    strata, human ``_relevanz`` judgments (ja/nein on gefiltert AND zufall), the
+    false-negative estimate, the monthly time series, the methods report and the
+    ``log/`` audit trail — and asserts the reserved ``_relevanz`` variable never
+    leaks into ``datensatz.csv``.
+    """
+    root = _build_m4_filter_project(tmp_path)
+    proj = ["--projekt", str(root)]
+    db_path = root / "projekt.db"
+    erg = root / "ergebnisse"
+    log_dir = project_paths(root).log
+
+    assert cli.main(["import", *proj]) == 0
+    assert cli.main(["segment", *proj]) == 0
+
+    # --- filter: keyword misses discarded, keyword hits confirmed by mock LLM ---
+    assert cli.main(["filter", *proj]) == 0
+    db = Database(db_path)
+    try:
+        counts = db.count_segments_by_relevance()
+    finally:
+        db.close()
+    assert counts["offen"] == 0  # every segment decided
+    assert counts["relevant"] > 0 and counts["irrelevant"] > 0  # both populations
+
+    # --- code --mock: codes ONLY relevant segments (regression 3c) -------------
+    assert cli.main(["code", "--mock", *proj]) == 0
+    db = Database(db_path)
+    try:
+        n_bad = db._conn.execute(
+            "SELECT COUNT(*) AS n FROM codings c JOIN segments s "
+            "ON c.segment_id = s.id WHERE s.relevant IS NOT 1"
+        ).fetchone()["n"]
+    finally:
+        db.close()
+    assert n_bad == 0  # no coding row on a discarded/undecided segment
+
+    # --- review draw: all three strata present; zufall from relevant only ------
+    assert cli.main(["review", *proj]) == 0
+    pl = pd.read_csv(erg / "pruefliste.csv", dtype=str, keep_default_na=False)
+    assert set(pl["stratum"]) == {"zufall", "dissens", "gefiltert"}
+    assert list(pl.columns) == [
+        "segment_id", "document_id", "source_id", "datum", "text", "stratum",
+        "haltung", "fokus", "_relevanz", "codierer",
+    ]
+    relevance = _segment_relevance(db_path)
+    zufall_ids = [int(s) for s in pl.loc[pl["stratum"] == "zufall", "segment_id"]]
+    assert zufall_ids  # non-empty
+    assert all(relevance[sid][0] == 1 for sid in zufall_ids)  # coded population
+    n_gefiltert = int((pl["stratum"] == "gefiltert").sum())
+    assert n_gefiltert >= 3  # room for the ja/nein split below
+
+    # --- simulated human import (ja/nein on gefiltert + a zufall nein) ---------
+    filled = root / "filled.csv"
+    _fill_m4_pruefliste(pl).to_csv(filled, index=False, encoding="utf-8")
+    assert (
+        cli.main(
+            ["review", *proj, "--import-datei", str(filled), "--codierer", "anna"]
+        )
+        == 0
+    )
+
+    # --- analyze: FN estimate + time series + methods report + log audit -------
+    assert cli.main(["analyze", *proj]) == 0
+
+    rel = _load_rel(root)
+    fv = rel["filter_validierung"]
+    assert fv["aktiv"] is True
+    fn = fv["schaetzung"]
+    assert fn is not None
+    assert 0.0 < fn["fn_quote"] < 1.0  # both a ja and a nein among gefiltert
+    assert fn["n_bewertet"] == n_gefiltert  # every judged gefiltert segment
+    assert fn["n_relevant_laut_mensch"] == 2
+    assert 0.0 <= fn["ci_low"] <= fn["fn_quote"] <= fn["ci_high"] <= 1.0
+
+    # zeitreihe.csv: monthly rows over the dated example corpus, exact columns.
+    zeitreihe = erg / "zeitreihe.csv"
+    assert zeitreihe.exists()
+    zr = pd.read_csv(zeitreihe)
+    assert list(zr.columns) == [
+        "zeiteinheit", "n_segmente", "n_relevant", "salienz",
+        "haltung_mittelwert", "haltung_n",
+        "fokus_anteil_produktivitaet", "fokus_anteil_soziales",
+        "fokus_anteil_lebensqualitaet", "fokus_n",
+    ]
+    assert int(zr["n_segmente"].sum()) == 20  # every segment lands in a bucket
+    assert (zr["n_relevant"] <= zr["n_segmente"]).all()
+    assert ((zr["salienz"] >= 0.0) & (zr["salienz"] <= 1.0)).all()
+    assert all(str(b)[:4] == "2024" and "-" in str(b) for b in zr["zeiteinheit"])
+
+    # methodenbericht.md: the FN figures (formatted like reports._fn_params) + seed.
+    mb = (erg / "methodenbericht.md").read_text(encoding="utf-8")
+    assert f"{fn['fn_quote'] * 100:.1f} %" in mb
+    assert f"{fn['ci_low']:.3f}" in mb
+    assert "seed=42" in mb  # default reproducibility seed recorded per coder
+
+    # log/ audit trail (plan §8.8/§9): snapshots + per-run + filter JSONL.
+    assert list(log_dir.glob("config_*.yaml"))
+    assert list(log_dir.glob("codebuch_*.yaml"))
+    assert list(log_dir.glob("lauf_*.jsonl"))
+    assert list(log_dir.glob("filter_*.jsonl"))
+
+    # datensatz.csv must not surface the reserved _relevanz variable.
+    ds = pd.read_csv(erg / "datensatz.csv", dtype=str, keep_default_na=False)
+    assert "_relevanz" not in set(ds["variable"])
+    assert set(ds["variable"]) == {"haltung", "fokus"}
+
+
+# --------------------------------------------------------------------------- #
+# AC #8 — undated corpus, no filter, zeiteinheit "keine": no time series/warnings
+# --------------------------------------------------------------------------- #
+def test_ac8_undated_no_filter_no_timeseries(tmp_path, capsys):
+    root = _build_m4_filter_project(
+        tmp_path, zeiteinheit="keine", filter_aktiv=False, with_datum=False
+    )
+    proj = ["--projekt", str(root)]
+    erg = root / "ergebnisse"
+
+    assert cli.main(["import", *proj]) == 0
+    assert cli.main(["segment", *proj]) == 0
+    assert cli.main(["code", "--mock", *proj]) == 0
+    capsys.readouterr()  # drop coding output
+    assert cli.main(["analyze", *proj]) == 0
+    captured = capsys.readouterr()
+
+    # Full run produced the datasets ...
+    assert (erg / "datensatz.csv").exists()
+    assert (erg / "reliabilitaet.json").exists()
+    # ... but no time series and no date-related warning.
+    assert not (erg / "zeitreihe.csv").exists()
+    assert "excluded from the time series" not in captured.err  # warn_undatiert (EN)
+    rel = _load_rel(root)
+    assert "filter_validierung" not in rel  # filter inactive
+
+
+# --------------------------------------------------------------------------- #
+# Regression 3b — filter resume is idempotent; --alle re-decides deterministically
+# --------------------------------------------------------------------------- #
+def test_m4_filter_resume_and_alle(tmp_path):
+    root = _build_m4_filter_project(tmp_path)
+    proj = ["--projekt", str(root)]
+    db_path = root / "projekt.db"
+
+    assert cli.main(["import", *proj]) == 0
+    assert cli.main(["segment", *proj]) == 0
+
+    config = load_config(root / "config.yaml")
+    codebuch = load_codebuch(root / "codebuch.yaml")
+
+    db = Database(db_path)
+    try:
+        total = db.count_segments()
+        res1 = workflow.run_filter(db, config, codebuch, env=os.environ)
+        assert res1.n_geprueft == total
+        assert res1.n_uebersprungen == 0
+        verdicts1 = _segment_relevance(db_path)
+
+        # Resume: nothing left to decide, every segment skipped, verdicts stable.
+        res2 = workflow.run_filter(db, config, codebuch, env=os.environ)
+        assert res2.n_geprueft == 0
+        assert res2.n_uebersprungen == total
+        assert _segment_relevance(db_path) == verdicts1  # byte-identical
+
+        # --alle re-evaluates every segment; the mock is deterministic so the
+        # verdicts (relevant + relevance_source) reproduce exactly.
+        res3 = workflow.run_filter(db, config, codebuch, env=os.environ, alle=True)
+        assert res3.n_geprueft == total
+        assert res3.n_uebersprungen == 0
+        assert _segment_relevance(db_path) == verdicts1
     finally:
         db.close()

@@ -38,7 +38,7 @@ from kodiak.coding import (
     run_coding,
     validate_codierung,
 )
-from kodiak.config import Config, ModellConfig, load_codebuch
+from kodiak.config import Config, KodiakError, ModellConfig, load_codebuch
 from kodiak.db import Database
 from kodiak.i18n import set_language
 from kodiak.prompts import build_prompt, build_user_prompt, response_format
@@ -1073,3 +1073,321 @@ def test_connection_failure_generic(monkeypatch):
     assert ok is False
     assert "LLM call failed" in detail  # EN generic text
     assert "Ollama" not in detail
+
+
+# --------------------------------------------------------------------------- #
+# M4 — seed + drop_params in the LiteLLM completion kwargs
+# --------------------------------------------------------------------------- #
+def _capture_litellm(monkeypatch) -> dict:
+    """Monkeypatch ``litellm.completion`` to record and return the kwargs seen."""
+    captured: dict = {}
+
+    def fake_completion(**kwargs):
+        captured.update(kwargs)
+        message = SimpleNamespace(content='{"codierungen": []}')
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+    monkeypatch.setattr(coding.litellm, "completion", fake_completion)
+    return captured
+
+
+def test_complete_sets_seed_and_drop_params(monkeypatch):
+    captured = _capture_litellm(monkeypatch)
+    modell = ModellConfig(name="uni", provider="openai_compatible", modell_id="x")
+    LiteLLMProvider(modell, api_key="sk").complete("sys", "usr")
+    assert captured["seed"] == 42  # ModellConfig default seed
+    assert captured["drop_params"] is True
+
+
+def test_complete_seed_none_omits_seed_keeps_drop_params(monkeypatch):
+    captured = _capture_litellm(monkeypatch)
+    modell = ModellConfig(
+        name="uni", provider="openai_compatible", modell_id="x", seed=None
+    )
+    LiteLLMProvider(modell, api_key="sk").complete("sys", "usr")
+    assert "seed" not in captured  # None disables the seed kwarg entirely
+    assert captured["drop_params"] is True  # always set, regardless of seed
+
+
+def test_coder_params_includes_seed():
+    assert coding._coder_params(
+        ModellConfig(name="m", provider="mock", seed=7)
+    )["seed"] == 7
+    assert coding._coder_params(
+        ModellConfig(name="m", provider="mock", seed=None)
+    )["seed"] is None
+
+
+# --------------------------------------------------------------------------- #
+# M4 — query_ollama_metadata (mocked requests; never touches the network)
+# --------------------------------------------------------------------------- #
+class _FakeResp:
+    """Minimal stand-in for a ``requests.Response`` (raise_for_status + json)."""
+
+    def __init__(self, payload, *, ok=True):
+        self._payload = payload
+        self._ok = ok
+
+    def raise_for_status(self):
+        if not self._ok:
+            raise RuntimeError("HTTP error")
+
+    def json(self):
+        return self._payload
+
+
+def test_query_ollama_metadata_success_latest_match(monkeypatch):
+    """digest via /api/tags (matching ``mistral`` against ``mistral:latest``) and
+    quantization via /api/show."""
+    def fake_get(url, timeout=None):
+        assert url == "http://localhost:11434/api/tags"
+        return _FakeResp({"models": [{"name": "mistral:latest", "digest": "sha256:abc"}]})
+
+    def fake_post(url, json=None, timeout=None):
+        assert url == "http://localhost:11434/api/show"
+        assert json == {"model": "mistral"}
+        return _FakeResp({"details": {"quantization_level": "Q4_K_M"}})
+
+    monkeypatch.setattr(coding.requests, "get", fake_get)
+    monkeypatch.setattr(coding.requests, "post", fake_post)
+    modell = ModellConfig(name="lokal", provider="ollama", modell_id="mistral")
+    assert coding.query_ollama_metadata(modell) == {
+        "ollama_digest": "sha256:abc",
+        "ollama_quantisierung": "Q4_K_M",
+    }
+
+
+def test_query_ollama_metadata_network_failure_both_none(monkeypatch):
+    def boom(*args, **kwargs):
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(coding.requests, "get", boom)
+    monkeypatch.setattr(coding.requests, "post", boom)
+    modell = ModellConfig(name="lokal", provider="ollama", modell_id="mistral")
+    assert coding.query_ollama_metadata(modell) == {
+        "ollama_digest": None,
+        "ollama_quantisierung": None,
+    }
+
+
+def test_query_ollama_metadata_strips_trailing_v1(monkeypatch):
+    """A base_url ending in /v1 (OpenAI-compatible) resolves to the native root."""
+    seen: dict[str, str] = {}
+
+    def fake_get(url, timeout=None):
+        seen["get"] = url
+        return _FakeResp({"models": [{"name": "llama3", "digest": "d1"}]})
+
+    def fake_post(url, json=None, timeout=None):
+        seen["post"] = url
+        return _FakeResp({"details": {"quantization_level": "Q8_0"}})
+
+    monkeypatch.setattr(coding.requests, "get", fake_get)
+    monkeypatch.setattr(coding.requests, "post", fake_post)
+    modell = ModellConfig(
+        name="lokal", provider="ollama", modell_id="llama3",
+        base_url="http://host:1234/v1",
+    )
+    meta = coding.query_ollama_metadata(modell)
+    assert seen == {
+        "get": "http://host:1234/api/tags",
+        "post": "http://host:1234/api/show",
+    }
+    assert meta == {"ollama_digest": "d1", "ollama_quantisierung": "Q8_0"}
+
+
+def test_query_ollama_metadata_show_failure_keeps_digest(monkeypatch):
+    """A failing /api/show leaves quantization None but preserves the digest."""
+    def fake_get(url, timeout=None):
+        return _FakeResp({"models": [{"name": "mistral", "digest": "sha256:keep"}]})
+
+    def fake_post(url, json=None, timeout=None):
+        raise RuntimeError("show endpoint down")
+
+    monkeypatch.setattr(coding.requests, "get", fake_get)
+    monkeypatch.setattr(coding.requests, "post", fake_post)
+    modell = ModellConfig(name="lokal", provider="ollama", modell_id="mistral")
+    assert coding.query_ollama_metadata(modell) == {
+        "ollama_digest": "sha256:keep",
+        "ollama_quantisierung": None,
+    }
+
+
+def test_run_coding_ollama_metadata_in_coder_params(tmp_path, codebuch, monkeypatch):
+    """An ollama run stores digest/quantization in coders.params_json at start."""
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    _seed_two_segments(db)
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    config = Config.model_validate(
+        {
+            "projekt": {"name": "test"},
+            "import": {"importer": "generic_csv"},
+            "modelle": [{"name": "lokal", "provider": "ollama", "modell_id": "mistral"}],
+        }
+    )
+    monkeypatch.setattr(
+        coding, "query_ollama_metadata",
+        lambda m, **kw: {"ollama_digest": "sha256:xyz", "ollama_quantisierung": "Q4_0"},
+    )
+    # ollama has no MockLLM path; swap the provider so no network is touched.
+    monkeypatch.setattr(coding, "make_provider", lambda m, cb, env: MockLLM(m, cb))
+    run_coding(db, config, codebuch, prompt_version_id=pv, env={})
+    params = json.loads(
+        db._conn.execute("SELECT params_json FROM coders WHERE name='lokal'").fetchone()[
+            "params_json"
+        ]
+    )
+    assert params["ollama_digest"] == "sha256:xyz"
+    assert params["ollama_quantisierung"] == "Q4_0"
+    assert params["seed"] == 42  # seed also recorded on the coder row
+    db.close()
+
+
+# --------------------------------------------------------------------------- #
+# M4 — relevance gating in run_coding
+# --------------------------------------------------------------------------- #
+def _filter_config(names=("mock-a", "mock-b")) -> Config:
+    return Config.model_validate(
+        {
+            "projekt": {"name": "test"},
+            "import": {"importer": "generic_csv"},
+            "modelle": [{"name": n, "provider": "mock"} for n in names],
+            "relevanzfilter": {"aktiv": True},
+        }
+    )
+
+
+def test_run_coding_filter_ausstehend_raises(tmp_path, codebuch):
+    """Filter active but segments still undecided -> localized guard, no coding."""
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    _seed_two_segments(db)  # both segments relevant IS NULL (undecided)
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    with pytest.raises(KodiakError) as exc:
+        run_coding(db, _filter_config(), codebuch, prompt_version_id=pv, env={})
+    assert "2" in str(exc.value)  # n=2 undecided in the message
+    assert "undecided" in str(exc.value)  # EN localized text
+    assert _count_codings(db, pv) == 0
+    db.close()
+
+
+def test_run_coding_filter_ausstehend_guards_even_with_segment_ids(tmp_path, codebuch):
+    """The guard fires even when a pilot subset is passed (samples are post-filter)."""
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    seg_ids = _seed_two_segments(db)
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    with pytest.raises(KodiakError):
+        run_coding(
+            db, _filter_config(), codebuch, prompt_version_id=pv, env={},
+            segment_ids={seg_ids[0]},
+        )
+    db.close()
+
+
+def test_run_coding_keine_relevanten_raises(tmp_path, codebuch):
+    """Filter discarded every segment -> keine_relevanten guard."""
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    seg_ids = _seed_two_segments(db)
+    for sid in seg_ids:
+        db.set_relevance(segment_id=sid, relevant=False, source="schlagwort")
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    with pytest.raises(KodiakError) as exc:
+        run_coding(db, _filter_config(), codebuch, prompt_version_id=pv, env={})
+    assert "discarded every segment" in str(exc.value)  # EN localized text
+    assert _count_codings(db, pv) == 0
+    db.close()
+
+
+def test_run_coding_filter_codes_only_relevant(tmp_path, codebuch):
+    """With the filter active only relevant=1 segments are coded (mixed corpus)."""
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    seg_ids = _seed_two_segments(db)
+    db.set_relevance(segment_id=seg_ids[0], relevant=True, source="schlagwort")
+    db.set_relevance(segment_id=seg_ids[1], relevant=False, source="schlagwort")
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    run_coding(db, _filter_config(("mock-a", "mock-b")), codebuch,
+               prompt_version_id=pv, env={})
+    # only the relevant segment: 1 seg x 2 coders x 2 variables = 4 codings.
+    assert _count_codings(db, pv) == 4
+    assert _coded_segment_ids(db, pv) == {seg_ids[0]}
+    db.close()
+
+
+def test_run_coding_filter_inactive_codes_null_relevance(tmp_path, codebuch):
+    """Filter off: NULL-relevance segments are still coded (unchanged M1 behavior)."""
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    _seed_two_segments(db)  # relevant IS NULL for both
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    config = _make_config(("mock-a", "mock-b"))  # relevanzfilter inactive by default
+    run_coding(db, config, codebuch, prompt_version_id=pv, env={})
+    assert _count_codings(db, pv) == 8  # both undecided segments coded anyway
+    db.close()
+
+
+# --------------------------------------------------------------------------- #
+# M4 — JSONL run log (log_dir)
+# --------------------------------------------------------------------------- #
+def test_run_coding_writes_jsonl_run_log(tmp_path, codebuch):
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    _seed_two_segments(db)
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    config = _make_config(("mock-a",))  # one coder -> one run file
+    log_dir = tmp_path / "log"
+    run_coding(db, config, codebuch, prompt_version_id=pv, env={}, log_dir=log_dir)
+
+    files = sorted(log_dir.glob("lauf_*.jsonl"))
+    assert len(files) == 1  # one run per coder
+    lines = [json.loads(l) for l in files[0].read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 2  # 2 segments x 1 repeat, one line per completed call
+    variablen = codebuch.variablen_namen()
+    for rec in lines:
+        assert set(rec) == {
+            "segment_id", "repeat_index", "zeit",
+            "raw_response", "valide_variablen", "invalide_variablen",
+        }
+        assert rec["repeat_index"] == 0
+        assert sorted(rec["valide_variablen"]) == sorted(variablen)  # mock is valid
+        assert rec["invalide_variablen"] == []
+        assert rec["raw_response"]  # non-empty raw model response recorded
+    db.close()
+
+
+def test_run_coding_jsonl_log_provider_error_shape(tmp_path, codebuch, monkeypatch):
+    monkeypatch.setattr(coding.time, "sleep", lambda s: None)
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    _seed_two_segments(db)
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    config = _real_config()
+    monkeypatch.setattr(
+        coding, "make_provider", lambda m, cb, env: _FailingProvider(_api_conn_error())
+    )
+    log_dir = tmp_path / "log"
+    run_coding(
+        db, config, codebuch, prompt_version_id=pv, env={"K": "sk"}, log_dir=log_dir
+    )
+    files = sorted(log_dir.glob("lauf_*.jsonl"))
+    assert len(files) == 1
+    lines = [json.loads(l) for l in files[0].read_text(encoding="utf-8").splitlines()]
+    assert lines  # provider-error calls are logged
+    for rec in lines:
+        assert set(rec) == {"segment_id", "repeat_index", "zeit", "fehler"}
+        assert "failed" in rec["fehler"].lower()  # EN: "LLM call failed: ..."
+    db.close()
+
+
+def test_run_coding_no_log_when_log_dir_none(tmp_path, codebuch):
+    """Default (log_dir=None): no log directory is created."""
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    _seed_two_segments(db)
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    run_coding(db, _make_config(("mock-a",)), codebuch, prompt_version_id=pv, env={})
+    assert not (tmp_path / "log").exists()
+    db.close()

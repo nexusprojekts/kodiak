@@ -26,6 +26,13 @@ _TOP_LEVEL_FILES = (
     "pruefliste.csv",
 )
 
+# M4 outputs with dedicated download labels, listed after the generic files when
+# present (time aggregation is optional; the methods report needs html_reports).
+_SPECIAL_FILES = (
+    ("zeitreihe.csv", "ui.results.zeitreihe"),
+    ("methodenbericht.md", "ui.results.methodenbericht"),
+)
+
 
 # --------------------------------------------------------------------------- #
 # Page entry
@@ -70,6 +77,7 @@ def _generate_section(paths, config, config_err, codebuch, codebuch_err) -> None
                 codebuch_raw=codebuch_raw,
                 ergebnisse=paths.ergebnisse,
                 html_reports=True,
+                project_dir=paths.root,
             )
     except KodiakError as exc:
         st.error(str(exc))
@@ -96,7 +104,13 @@ def _file_list(paths: ProjectPaths) -> None:
     if reports_dir.is_dir():
         files.extend(sorted(reports_dir.glob("*.html")))
 
-    if not files:
+    specials = [
+        (paths.ergebnisse / name, label_key)
+        for name, label_key in _SPECIAL_FILES
+        if (paths.ergebnisse / name).exists()
+    ]
+
+    if not files and not specials:
         st.info(t("ui.results.leer"))
         st.caption(str(paths.ergebnisse))
         return
@@ -110,6 +124,18 @@ def _file_list(paths: ProjectPaths) -> None:
             file.read_bytes(),
             file_name=file.name,
             key=f"results_dl_{i}",
+        )
+
+    # M4: time series (CSV) and methods report (Markdown) with dedicated labels.
+    for i, (file, label_key) in enumerate(specials):
+        name_col, size_col, dl_col = st.columns([3, 1, 1])
+        name_col.write(file.name)
+        size_col.write(_human_size(file.stat().st_size))
+        dl_col.download_button(
+            t(label_key),
+            file.read_bytes(),
+            file_name=file.name,
+            key=f"results_special_dl_{i}",
         )
     st.caption(str(paths.ergebnisse))
 

@@ -29,7 +29,7 @@ from statistics import median, median_low
 
 import pandas as pd
 
-from kodiak.config import Codebuch, Config
+from kodiak.config import RELEVANZ_VARIABLE, Codebuch, Config
 from kodiak.db import Database
 
 
@@ -112,6 +112,10 @@ def export_long(
 
     rows: list[dict] = []
     for c in db.iter_codings(prompt_version_id=prompt_version_id):
+        # Human relevance judgments (reserved variable) surface only in the
+        # reliability/methods reports, never in the coded dataset (M4 §1.6).
+        if c["variable"] == RELEVANZ_VARIABLE:
+            continue
         seg = seg_lookup.get(int(c["segment_id"]))
         coder = coder_lookup.get(int(c["coder_id"]))
         row = {
@@ -174,6 +178,11 @@ def export_wide(
     coder_ids_present: set[int] = set()
     for c in db.iter_codings(prompt_version_id=prompt_version_id, valid=True):
         if int(c["repeat_index"]) != 0:
+            continue
+        # Reserved relevance variable is not a codebook column; keep it out of
+        # the wide dataset entirely (and out of coder_ids_present, so a human
+        # relevance-only coder never spawns empty variable columns) (M4 §1.6).
+        if c["variable"] == RELEVANZ_VARIABLE:
             continue
         sid = int(c["segment_id"])
         cid = int(c["coder_id"])

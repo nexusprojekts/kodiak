@@ -21,20 +21,25 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import random
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from kodiak import relevance
 from kodiak.coding import CodingProgress, run_coding
 from kodiak.config import (
+    RELEVANZ_VARIABLE,
     Codebuch,
     Config,
     KodiakError,
     KonfigurationsFehler,
     dump_codebuch_yaml,
+    dump_config_yaml,
     permute_codebuch,
 )
 from kodiak.db import Database
@@ -92,6 +97,10 @@ class AnalyzeResult:
     confusion: list[ConfusionResult] = field(default_factory=list)
     report_html: Path | None = None  # ergebnisse/reliabilitaet.html
     document_reports: list[Path] = field(default_factory=list)
+    # M4 additions:
+    fn_schaetzung: dict | None = None  # relevance-filter false-negative estimate
+    zeitreihe_pfad: Path | None = None  # ergebnisse/zeitreihe.csv (None if disabled)
+    methodenbericht_pfad: Path | None = None  # ergebnisse/methodenbericht.md
 
 
 # --------------------------------------------------------------------------- #
@@ -145,26 +154,27 @@ def _human_codings_exist(db: Database, prompt_version_id: int) -> bool:
     return row is not None
 
 
-def _read_strata(ergebnisse: Path) -> tuple[set[int], set[int]]:
-    """Return ``(zufall_ids, dissens_ids)`` read from ``pruefliste.csv`` if any.
+def _read_strata(ergebnisse: Path) -> tuple[set[int], set[int], set[int]]:
+    """Return ``(zufall_ids, dissens_ids, gefiltert_ids)`` from ``pruefliste.csv``.
 
-    Only exact ``zufall``/``dissens`` stratum values are accepted; any other
-    value (including an empty cell) aborts with a localized error, so a
-    non-random unit can never silently fall into the reportable set reported as
-    representative (M1_CONTRACT §6.9, plan §8.7).
+    Only the exact ``zufall``/``dissens``/``gefiltert`` stratum values are
+    accepted; any other value (including an empty cell) aborts with a localized
+    error, so a non-random unit can never silently fall into the reportable set
+    reported as representative (M1_CONTRACT §6.9, plan §8.7).
     """
     import pandas as pd
 
     pruefliste = ergebnisse / "pruefliste.csv"
     if not pruefliste.exists():
-        return set(), set()
+        return set(), set(), set()
     frame = pd.read_csv(
         pruefliste, dtype=str, keep_default_na=False, encoding="utf-8"
     )
     if "segment_id" not in frame.columns or "stratum" not in frame.columns:
-        return set(), set()
+        return set(), set(), set()
     zufall: set[int] = set()
     dissens: set[int] = set()
+    gefiltert: set[int] = set()
     for i, record in enumerate(frame.to_dict(orient="records"), start=1):
         raw = str(record["segment_id"]).strip()
         if not raw:
@@ -178,11 +188,115 @@ def _read_strata(ergebnisse: Path) -> tuple[set[int], set[int]]:
             zufall.add(sid)
         elif stratum == "dissens":
             dissens.add(sid)
+        elif stratum == "gefiltert":
+            gefiltert.add(sid)
         else:
             raise KonfigurationsFehler(
                 t("cli.review.invalid_stratum", i=i, sid=sid, stratum=stratum)
             )
-    return zufall, dissens
+    return zufall, dissens, gefiltert
+
+
+def _write_run_snapshots(config: Config, codebuch: Codebuch, log_dir: Path) -> None:
+    """Archive verbatim config/codebook snapshots for one run (plan §8.8/§9).
+
+    Writes ``log/config_<UTC-Zeitstempel>.yaml`` and
+    ``log/codebuch_<UTC-Zeitstempel>.yaml`` (timestamp ``YYYYMMDDTHHMMSSZ``, one
+    pair per ``run_code``/``run_filter`` invocation). Shared by both entry points
+    so the audit trail is identical regardless of the pipeline stage.
+    """
+    log_dir = Path(log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    (log_dir / f"config_{ts}.yaml").write_text(
+        dump_config_yaml(config), encoding="utf-8"
+    )
+    (log_dir / f"codebuch_{ts}.yaml").write_text(
+        dump_codebuch_yaml(codebuch), encoding="utf-8"
+    )
+
+
+def _wilson_ci(k: int, n: int, *, z: float = 1.959964) -> tuple[float, float]:
+    """Wilson score 95 % confidence interval for a binomial proportion.
+
+    ``k`` successes in ``n`` trials; the Wilson interval (not the normal
+    approximation) is used because the false-negative sample is small (~30) with
+    a small expected proportion (M4_CONTRACT §5). Returns ``(low, high)`` clamped
+    to ``[0, 1]``; ``(0.0, 0.0)`` for ``n == 0``.
+    """
+    if n <= 0:
+        return (0.0, 0.0)
+    p = k / n
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2 * n)) / denom
+    margin = (z / denom) * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n))
+    low = max(0.0, center - margin)
+    high = min(1.0, center + margin)
+    return (low, high)
+
+
+def _false_negative_estimate(
+    db: Database,
+    *,
+    prompt_version_id: int,
+    gefiltert_ids: set[int],
+    n_verworfen: int,
+) -> dict | None:
+    """Estimate the relevance filter's false-negative rate from human judgments.
+
+    Over the ``gefiltert`` stratum ids, collect human ``_relevanz`` codings under
+    ``prompt_version_id``; per segment take the MAJORITY vote (tie → relevant, the
+    conservative choice). ``fn_quote = n_relevant_laut_mensch / n_bewertet`` with a
+    Wilson 95 % CI. Returns ``None`` when no human ``_relevanz`` judgment exists on
+    the stratum (M4_CONTRACT §1.8). The reserved ``_relevanz`` variable never
+    enters any alpha/agreement computation — it is read only here.
+    """
+    if not gefiltert_ids:
+        return None
+    human_ids = {int(c["id"]) for c in db.list_coders(type="human")}
+    if not human_ids:
+        return None
+    # segment_id -> list of relevance judgments ("1"/"0") across human coders.
+    per_segment: dict[int, list[str]] = defaultdict(list)
+    codierer: set[int] = set()
+    for c in db.iter_codings(prompt_version_id=prompt_version_id, valid=True):
+        if c["variable"] != RELEVANZ_VARIABLE:
+            continue
+        if int(c["repeat_index"]) != 0:
+            continue
+        cid = int(c["coder_id"])
+        if cid not in human_ids:
+            continue
+        sid = int(c["segment_id"])
+        if sid not in gefiltert_ids:
+            continue
+        per_segment[sid].append(c["value"])
+        codierer.add(cid)
+
+    if not per_segment:
+        return None
+
+    n_bewertet = len(per_segment)
+    n_relevant_laut_mensch = 0
+    for values in per_segment.values():
+        n_rel = sum(1 for v in values if v == "1")
+        n_irrel = sum(1 for v in values if v == "0")
+        # Majority; a tie is resolved conservatively toward "relevant".
+        if n_rel >= n_irrel:
+            n_relevant_laut_mensch += 1
+    fn_quote = n_relevant_laut_mensch / n_bewertet
+    ci_low, ci_high = _wilson_ci(n_relevant_laut_mensch, n_bewertet)
+    return {
+        "n_verworfen": n_verworfen,
+        "n_stichprobe": len(gefiltert_ids),
+        "n_bewertet": n_bewertet,
+        "n_relevant_laut_mensch": n_relevant_laut_mensch,
+        "fn_quote": fn_quote,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "n_codierer": len(codierer),
+    }
 
 
 def _report_to_dict(
@@ -294,6 +408,45 @@ def ensure_prompt_version(db: Database, codebuch_raw: str) -> int:
     )
 
 
+def run_filter(
+    db: Database,
+    config: Config,
+    codebuch: Codebuch,
+    *,
+    env: Mapping[str, str],
+    progress: Callable[["relevance.FilterProgress"], None] | None = None,
+    force_mock: bool = False,
+    alle: bool = False,
+    log_dir: Path | None = None,
+) -> "relevance.FilterResult":
+    """Run the two-stage relevance filter (thin delegate to :mod:`kodiak.relevance`).
+
+    Before a real (non-resume-empty) run and when ``log_dir`` is given, the
+    config/codebook snapshots are archived via :func:`_write_run_snapshots` (the
+    JSONL audit log itself is written by :func:`relevance.run_relevance_filter`,
+    to which ``log_dir`` is forwarded). A resume with nothing left to decide
+    writes no snapshot. Errors (invalid filter config, empty corpus, provider
+    abort) propagate as :class:`KodiakError`/:class:`KonfigurationsFehler`.
+    """
+    if log_dir is not None:
+        # Validate first so an unusable filter config never leaves a snapshot.
+        relevance.validate_filter_config(config)
+        counts = db.count_segments_by_relevance()
+        total = counts["relevant"] + counts["irrelevant"] + counts["offen"]
+        if total > 0 and (alle or counts["offen"] > 0):
+            _write_run_snapshots(config, codebuch, log_dir)
+    return relevance.run_relevance_filter(
+        db,
+        config,
+        codebuch,
+        env=env,
+        progress=progress,
+        force_mock=force_mock,
+        alle=alle,
+        log_dir=log_dir,
+    )
+
+
 def run_code(
     db: Database,
     config: Config,
@@ -303,17 +456,22 @@ def run_code(
     env: Mapping[str, str],
     progress: Callable[[CodingProgress], None] | None = None,
     force_mock: bool = False,
+    log_dir: Path | None = None,
 ) -> CodeResult:
     """Code all segments with every active model (resume-safe passthrough).
 
     Raises :class:`KonfigurationsFehler` when no active model is configured. The
     check runs on ``config.aktive_modelle()`` regardless of ``force_mock`` (a
     mock run codes the models it mocks). ``env``, ``progress`` and ``force_mock``
-    are forwarded to :func:`kodiak.coding.run_coding` verbatim.
+    are forwarded to :func:`kodiak.coding.run_coding` verbatim. When ``log_dir``
+    is set (callers pass ``project_paths(...).log``) the config/codebook snapshots
+    are archived and per-call raw responses are logged via ``run_coding``.
     """
     if not config.aktive_modelle():
         raise KonfigurationsFehler(t("error.config.no_active_models"))
     pv_id = ensure_prompt_version(db, codebuch_raw)
+    if log_dir is not None:
+        _write_run_snapshots(config, codebuch, log_dir)
     stats = run_coding(
         db,
         config,
@@ -322,6 +480,7 @@ def run_code(
         env=env,
         progress=progress,
         force_mock=force_mock,
+        log_dir=log_dir,
     )
     paused = any(
         s.get("n_provider_fehler", 0) > 0 or s.get("fehler") for s in stats.values()
@@ -337,6 +496,7 @@ def run_analyze(
     codebuch_raw: str,
     ergebnisse: Path,
     html_reports: bool = True,
+    project_dir: Path | None = None,
 ) -> AnalyzeResult:
     """Compute reliability (reportable/diagnostic + human), export, write JSON.
 
@@ -365,7 +525,7 @@ def run_analyze(
         # The active codebook was never coded; the latest version is analyzed.
         warnings.append(t("cli.analyze.warn_old_version"))
 
-    zufall_ids, dissens_ids = _read_strata(ergebnisse)
+    zufall_ids, dissens_ids, gefiltert_ids = _read_strata(ergebnisse)
     reportable_ids = zufall_ids or None
     diagnostic_ids = (zufall_ids | dissens_ids) or None
 
@@ -438,6 +598,25 @@ def run_analyze(
                 human_report, segment_set="zufallsstichprobe", n_segmente=len(zufall_ids)
             )
 
+    # --- M4: relevance-filter false-negative estimate (filter active only). ---
+    # Reads ONLY the reserved ``_relevanz`` variable on the ``gefiltert`` stratum;
+    # this variable is never a codebook variable, so it can never enter any of the
+    # alpha/agreement blocks above (reliability_report iterates codebuch.variablen).
+    filter_aktiv = bool(config.relevanzfilter and config.relevanzfilter.aktiv)
+    fn_schaetzung: dict | None = None
+    if filter_aktiv:
+        n_verworfen = db.count_segments_by_relevance()["irrelevant"]
+        fn_schaetzung = _false_negative_estimate(
+            db,
+            prompt_version_id=pv_id,
+            gefiltert_ids=gefiltert_ids,
+            n_verworfen=n_verworfen,
+        )
+        summary["filter_validierung"] = {
+            "aktiv": True,
+            "schaetzung": fn_schaetzung,
+        }
+
     exported = export_all(
         db, config, codebuch, prompt_version_id=pv_id, out_dir=ergebnisse
     )
@@ -447,6 +626,21 @@ def run_analyze(
     json_path.write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+
+    # --- M4: optional time aggregation (independent of html_reports; §1.6). ---
+    # ``zeiteinheit == "keine"`` short-circuits to (None, []) inside aggregate,
+    # so the date-free minimal path never gains a ``zeitreihe.csv`` (AC #8).
+    from kodiak.aggregate import export_timeseries
+
+    zeitreihe_pfad, ts_warnings = export_timeseries(
+        db,
+        config,
+        codebuch,
+        prompt_version_id=pv_id,
+        project_dir=Path(project_dir) if project_dir is not None else ergebnisse.parent,
+        out_dir=ergebnisse,
+    )
+    warnings.extend(ts_warnings)
 
     # --- M3: confusion matrix (Human×LLM), few-humans warning, HTML reports. ---
     coder_stats = db.coding_stats_by_coder(prompt_version_id=pv_id)
@@ -473,6 +667,7 @@ def run_analyze(
 
     report_html: Path | None = None
     document_reports: list[Path] = []
+    methodenbericht_pfad: Path | None = None
     if html_reports:
         # Import lazily: the reports module is a peer M3 build; keeping the import
         # inside this branch keeps this module importable while it is unfinished.
@@ -520,10 +715,33 @@ def run_analyze(
             prompt_version_hash=pv_hash,
             warnings=warnings,
             fn_hint=fn_hint,
+            fn_schaetzung=fn_schaetzung,
             out_path=ergebnisse / "reliabilitaet.html",
         )
         document_reports = _reports.render_all_document_reports(
             db, config, codebuch, prompt_version_id=pv_id, out_dir=ergebnisse
+        )
+
+        # M4 extended methods report (independent of zeiteinheit); the sample
+        # info is None when no Prüfliste was drawn (so the report shows the
+        # explicit missing-sample hint, AC #12).
+        sample_info: dict | None = None
+        if (ergebnisse / "pruefliste.csv").exists():
+            sample_info = {
+                "n_zufall": len(zufall_ids),
+                "n_dissens": len(dissens_ids),
+                "n_gefiltert": len(gefiltert_ids),
+            }
+        methodenbericht_pfad = _reports.render_methods_report(
+            db,
+            config,
+            codebuch,
+            prompt_version_id=pv_id,
+            analyze_summary=summary,
+            sample_info=sample_info,
+            fn_schaetzung=fn_schaetzung,
+            zeitreihe_pfad=zeitreihe_pfad,
+            out_dir=ergebnisse,
         )
 
     return AnalyzeResult(
@@ -535,6 +753,9 @@ def run_analyze(
         confusion=confusion,
         report_html=report_html,
         document_reports=document_reports,
+        fn_schaetzung=fn_schaetzung,
+        zeitreihe_pfad=zeitreihe_pfad,
+        methodenbericht_pfad=methodenbericht_pfad,
     )
 
 
@@ -546,7 +767,7 @@ class ReviewItem:
     """One sampled unit for manual coding, with the stratum it was drawn into."""
 
     segment_id: int
-    stratum: str  # "zufall" | "dissens"
+    stratum: str  # "zufall" | "dissens" | "gefiltert"
 
 
 @dataclass
@@ -558,6 +779,8 @@ class SampleResult:
     n_zufall: int
     n_dissens: int
     warnings: list[str]  # localized, display-ready
+    # M4: size of the ``gefiltert`` stratum (0 unless the filter discarded any).
+    n_gefiltert: int = 0
 
 
 def _dissent_segments(db: Database, prompt_version_id: int) -> set[int]:
@@ -649,11 +872,32 @@ def draw_review_sample(
     ``k_pct = round(N*pct/100)`` (min 1 when ``pct > 0``). A ``k`` of 0 raises
     :class:`KodiakError`. Dissent rows (when configured) are appended as a second
     stratum. The returned ``warnings`` are localized, display-ready strings.
+
+    When ``config.relevanzfilter.aktiv`` (M4):
+
+    * the ``zufall`` stratum draws from **relevant segments only** (the coded
+      population); the run is refused while any segment is still undecided
+      (``offen > 0`` → ``filter_ausstehend``);
+    * a third ``gefiltert`` stratum samples the discarded (``relevant = 0``)
+      segments for the false-negative estimate, sized
+      ``k_gef = min(n_irrelevant, max(round(n_irrelevant * gefiltert_prozent/100),
+      gefiltert_min_n))`` (Hare apportionment, same helper as ``zufall``);
+    * the check list gains a ``_relevanz`` column (always empty on write).
     """
     import pandas as pd
 
     var_names = codebuch.variablen_namen()
-    segments = list(db.iter_segments_with_document())
+    filter_aktiv = bool(config.relevanzfilter and config.relevanzfilter.aktiv)
+
+    if filter_aktiv:
+        counts = db.count_segments_by_relevance()
+        if counts["offen"] > 0:
+            raise KodiakError(
+                t("error.coding.filter_ausstehend", n=counts["offen"])
+            )
+        segments = list(db.iter_segments_with_document(relevanz="relevant"))
+    else:
+        segments = list(db.iter_segments_with_document())
     n_total = len(segments)
 
     pct = config.pruefung.stichprobe_prozent
@@ -673,12 +917,35 @@ def draw_review_sample(
         if pv_id is not None:
             dissent_ids = _dissent_segments(db, pv_id) - sampled_ids
 
-    if k == 0 and not dissent_ids:
-        # Nothing to review at all: neither a random sample (stichprobe_prozent /
-        # stichprobe_min_n both 0) nor any dissent rows.
+    # M4 gefiltert stratum: a random sample of the discarded segments. Uses the
+    # same RNG (so the draw is deterministic under the seed) and the same Hare
+    # apportionment over month strata as the reportable sample.
+    gefiltert_segments: list = []
+    gefiltert_ids: set[int] = set()
+    if filter_aktiv:
+        n_irrelevant = counts["irrelevant"]
+        if n_irrelevant > 0:
+            gef_pool = list(db.iter_segments_with_document(relevanz="irrelevant"))
+            gef_pct = config.pruefung.gefiltert_prozent
+            gef_min_n = config.pruefung.gefiltert_min_n
+            k_gef = min(
+                n_irrelevant, max(round(n_irrelevant * gef_pct / 100.0), gef_min_n)
+            )
+            gefiltert_segments = (
+                _stratified_sample(gef_pool, gef_pct, rng, k=k_gef)
+                if k_gef > 0
+                else []
+            )
+            gefiltert_ids = {int(s["id"]) for s in gefiltert_segments}
+
+    if k == 0 and not dissent_ids and not gefiltert_ids:
+        # Nothing to review at all: no random sample (stichprobe_prozent /
+        # stichprobe_min_n both 0), no dissent rows and no discarded sample.
         raise KodiakError(t("error.workflow.stichprobe_leer"))
 
     seg_by_id = {int(s["id"]): s for s in segments}
+    for s in gefiltert_segments:
+        seg_by_id[int(s["id"])] = s
 
     def _row(seg, stratum: str) -> dict:
         row = {
@@ -691,6 +958,8 @@ def draw_review_sample(
         }
         for v in var_names:
             row[v] = ""
+        # ``_relevanz`` is written empty; humans fill it during blind coding.
+        row[RELEVANZ_VARIABLE] = ""
         row["codierer"] = ""
         return row
 
@@ -699,11 +968,13 @@ def draw_review_sample(
         rows.append(_row(seg_by_id[sid], "zufall"))
     for sid in sorted(dissent_ids):
         rows.append(_row(seg_by_id[sid], "dissens"))
+    for sid in sorted(gefiltert_ids):
+        rows.append(_row(seg_by_id[sid], "gefiltert"))
 
     columns = (
         ["segment_id", "document_id", "source_id", "datum", "text", "stratum"]
         + var_names
-        + ["codierer"]
+        + [RELEVANZ_VARIABLE, "codierer"]
     )
     ergebnisse.mkdir(parents=True, exist_ok=True)
     out_path = ergebnisse / "pruefliste.csv"
@@ -732,15 +1003,21 @@ def draw_review_sample(
     if len(db.list_coders(type="human")) < 2:
         warnings.append(t("workflow.review.warn_few_humans"))
 
-    items = [
-        ReviewItem(segment_id=sid, stratum="zufall") for sid in sorted(sampled_ids)
-    ] + [ReviewItem(segment_id=sid, stratum="dissens") for sid in sorted(dissent_ids)]
+    items = (
+        [ReviewItem(segment_id=sid, stratum="zufall") for sid in sorted(sampled_ids)]
+        + [ReviewItem(segment_id=sid, stratum="dissens") for sid in sorted(dissent_ids)]
+        + [
+            ReviewItem(segment_id=sid, stratum="gefiltert")
+            for sid in sorted(gefiltert_ids)
+        ]
+    )
     return SampleResult(
         items=items,
         path=out_path,
         n_zufall=len(sampled_ids),
         n_dissens=len(dissent_ids),
         warnings=warnings,
+        n_gefiltert=len(gefiltert_ids),
     )
 
 
@@ -771,12 +1048,23 @@ def load_review_sample(ergebnisse: Path) -> list[ReviewItem]:
         except ValueError:
             continue
         stratum = str(record["stratum"]).strip()
-        if stratum not in ("zufall", "dissens"):
+        if stratum not in ("zufall", "dissens", "gefiltert"):
             raise KonfigurationsFehler(
                 t("cli.review.invalid_stratum", i=i, sid=sid, stratum=stratum)
             )
         items.append(ReviewItem(segment_id=sid, stratum=stratum))
     return items
+
+
+# Accepted ``_relevanz`` cell values (case-insensitive) → stored value.
+_RELEVANZ_IMPORT_MAP = {
+    "1": "1",
+    "ja": "1",
+    "yes": "1",
+    "0": "0",
+    "nein": "0",
+    "no": "0",
+}
 
 
 def import_review_csv(
@@ -798,6 +1086,19 @@ def import_review_csv(
     :class:`KodiakError` (naming the offending row) and nothing is imported.
     Conflicting keys are counted as skipped unless ``ersetzen`` replaces them. The
     created human run rows are always finished (never left ``running``).
+
+    M4 ``_relevanz`` handling: a ``_relevanz`` cell value in
+    ``1|0|ja|nein|yes|no`` (case-insensitive) is stored as a human coding under
+    the reserved variable :data:`~kodiak.config.RELEVANZ_VARIABLE` (``"1"``/``"0"``,
+    ``valid=1``, ``raw_response=""``, covered by ``--ersetzen``). Rules, all
+    enforced in the whole-file validation pass:
+
+    * an unrecognized ``_relevanz`` value → ``error.review.relevanz_wert``;
+    * ``stratum=='gefiltert'`` rows require a ``_relevanz`` value →
+      ``error.review.relevanz_fehlt`` (so a file without the column stays valid
+      only when it contains no ``gefiltert`` rows — backward compatibility);
+    * a ``_relevanz`` of ``nein`` requires all variable cells to be empty →
+      ``error.review.variablen_bei_nein``.
     """
     import pandas as pd
 
@@ -814,6 +1115,8 @@ def import_review_csv(
     var_names = [v for v in codebuch.variablen_namen() if v in frame.columns]
     allowed = {v: codebuch.variable(v).erlaubte_werte_str() for v in var_names}
     existing_segments = {int(s["id"]) for s in db.iter_segments()}
+    has_relevanz_col = RELEVANZ_VARIABLE in frame.columns
+    has_stratum_col = "stratum" in frame.columns
 
     # --- validation pass: build the planned insertions, writing nothing yet. ---
     planned: list[tuple[int, str, str, str]] = []  # (seg_id, coder, variable, value)
@@ -832,6 +1135,29 @@ def import_review_csv(
                 t("cli.review.segment_missing", i=i, segment_id=segment_id)
             )
         name = codierer or str(record.get("codierer", "")).strip() or "mensch"
+
+        # --- _relevanz cell: normalize, then enforce the stratum/nein rules. ---
+        stratum = (
+            str(record.get("stratum", "")).strip() if has_stratum_col else ""
+        )
+        relevanz_raw = (
+            str(record.get(RELEVANZ_VARIABLE, "")).strip()
+            if has_relevanz_col
+            else ""
+        )
+        relevanz_norm: str | None = None
+        if relevanz_raw:
+            relevanz_norm = _RELEVANZ_IMPORT_MAP.get(relevanz_raw.casefold())
+            if relevanz_norm is None:
+                raise KodiakError(
+                    t("error.review.relevanz_wert", wert=relevanz_raw)
+                )
+        if stratum == "gefiltert" and relevanz_norm is None:
+            raise KodiakError(t("error.review.relevanz_fehlt", zeile=i))
+        if relevanz_norm == "0":
+            if any(str(record.get(v, "")).strip() for v in var_names):
+                raise KodiakError(t("error.review.variablen_bei_nein", zeile=i))
+
         for v in var_names:
             value = str(record.get(v, "")).strip()
             if not value:
@@ -848,6 +1174,9 @@ def import_review_csv(
                     )
                 )
             planned.append((segment_id, name, v, value))
+
+        if relevanz_norm is not None:
+            planned.append((segment_id, name, RELEVANZ_VARIABLE, relevanz_norm))
 
     # --- write pass: create coder/run lazily, insert (or replace) per plan. ---
     coder_cache: dict[str, tuple[int, int]] = {}  # name -> (coder_id, run_id)
@@ -1086,7 +1415,12 @@ class PilotResult:
 
 
 def draw_pilot_sample(
-    db: Database, *, n: int, ergebnisse: Path, seed: int = REVIEW_SEED
+    db: Database,
+    *,
+    n: int,
+    ergebnisse: Path,
+    seed: int = REVIEW_SEED,
+    only_relevant: bool = False,
 ) -> list[int]:
     """Return the pilot segment ids, persisting/reusing ``pilotstichprobe.csv``.
 
@@ -1094,6 +1428,10 @@ def draw_pilot_sample(
     edits re-codes the SAME segments — the point of piloting). Otherwise a simple
     random sample of ``min(n, N)`` segment ids is drawn deterministically, written
     (single ``segment_id`` column) and returned. No segments → :class:`KodiakError`.
+
+    ``only_relevant`` (M4): when the relevance filter is active the sample is drawn
+    from the relevant (``relevant = 1``) segments only, so a pilot never touches
+    discarded segments (which coding would refuse anyway).
     """
     csv_path = ergebnisse / "pilotstichprobe.csv"
     if csv_path.exists():
@@ -1110,7 +1448,12 @@ def draw_pilot_sample(
                     continue
         return ids
 
-    seg_ids = [int(s["id"]) for s in db.iter_segments()]
+    if only_relevant:
+        seg_ids = [
+            int(s["id"]) for s in db.iter_segments_with_document(relevanz="relevant")
+        ]
+    else:
+        seg_ids = [int(s["id"]) for s in db.iter_segments()]
     if not seg_ids:
         raise KodiakError(t("error.workflow.stichprobe_leer"))
     sample = random.Random(seed).sample(seg_ids, min(n, len(seg_ids)))
@@ -1149,8 +1492,20 @@ def run_pilot(
     if not config.aktive_modelle():
         raise KonfigurationsFehler(t("error.config.no_active_models"))
 
+    # M4: with the filter active, refuse while segments are undecided and sample
+    # from the relevant (coded) population only (same guard as coding).
+    filter_aktiv = bool(config.relevanzfilter and config.relevanzfilter.aktiv)
+    if filter_aktiv:
+        counts = db.count_segments_by_relevance()
+        if counts["offen"] > 0:
+            raise KodiakError(
+                t("error.coding.filter_ausstehend", n=counts["offen"])
+            )
+
     pv = ensure_prompt_version(db, codebuch_raw)
-    ids = draw_pilot_sample(db, n=n, ergebnisse=ergebnisse, seed=REVIEW_SEED)
+    ids = draw_pilot_sample(
+        db, n=n, ergebnisse=ergebnisse, seed=REVIEW_SEED, only_relevant=filter_aktiv
+    )
     id_set = set(ids)
 
     stats = run_coding(

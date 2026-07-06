@@ -814,11 +814,11 @@ CATALOG: dict[str, dict[str, str]] = {
     "cli.review.invalid_stratum": {
         "en": (
             "Check list (row {i}, segment {sid}): invalid stratum value '{stratum}'. "
-            "Only 'zufall' and 'dissens' are allowed."
+            "Allowed values: zufall, dissens, gefiltert."
         ),
         "de": (
             "Prüfliste (Zeile {i}, Segment {sid}): ungültiger Stratum-Wert "
-            "'{stratum}'. Erlaubt sind nur 'zufall' und 'dissens'."
+            "'{stratum}'. Erlaubte Werte: zufall, dissens, gefiltert."
         ),
     },
 
@@ -1529,6 +1529,341 @@ CATALOG: dict[str, dict[str, str]] = {
     },
     "ui.results.dateien": {"en": "Files", "de": "Dateien"},
     "ui.results.download": {"en": "Download", "de": "Herunterladen"},
+
+    # =====================================================================
+    # GROUP D — M4 strings (M4_CONTRACT §9, verbatim)
+    # =====================================================================
+
+    # --- config validation ------------------------------------------------
+    "error.config.gefiltert_prozent": {
+        "en": "pruefung.gefiltert_prozent must be between 0 and 100.",
+        "de": "pruefung.gefiltert_prozent muss zwischen 0 und 100 liegen.",
+    },
+    "error.config.gefiltert_min_n": {
+        "en": "pruefung.gefiltert_min_n must be 0 or greater.",
+        "de": "pruefung.gefiltert_min_n muss 0 oder größer sein.",
+    },
+    "error.config.variable_name_reserved": {
+        "en": "Variable name '{name}' is reserved: names starting with '_' are used internally.",
+        "de": "Variablenname ‚{name}‘ ist reserviert: Namen mit führendem ‚_‘ werden intern verwendet.",
+    },
+
+    # --- relevance filter (module + CLI) ----------------------------------
+    "error.filter.nicht_aktiv": {
+        "en": "The relevance filter is not enabled (relevanzfilter.aktiv: false).",
+        "de": "Der Relevanzfilter ist nicht aktiviert (relevanzfilter.aktiv: false).",
+    },
+    "error.filter.methode_fehlt": {
+        "en": "relevanzfilter.methode is not set (schlagwoerter | llm | beides).",
+        "de": "relevanzfilter.methode ist nicht gesetzt (schlagwoerter | llm | beides).",
+    },
+    "error.filter.schlagwoerter_fehlen": {
+        "en": "Method '{methode}' requires a non-empty keyword list (relevanzfilter.schlagwoerter).",
+        "de": "Methode ‚{methode}‘ erfordert eine nicht-leere Schlagwortliste (relevanzfilter.schlagwoerter).",
+    },
+    "error.filter.modell_fehlt": {
+        "en": "Method '{methode}' requires a filter model (relevanzfilter.modell).",
+        "de": "Methode ‚{methode}‘ erfordert ein Filtermodell (relevanzfilter.modell).",
+    },
+    "error.filter.modell_unbekannt": {
+        "en": "Filter model '{name}' is not defined under 'modelle'.",
+        "de": "Filtermodell ‚{name}‘ ist unter ‚modelle‘ nicht definiert.",
+    },
+    "error.filter.keine_segmente": {
+        "en": "No segments to filter. Run segmentation first.",
+        "de": "Keine Segmente zum Filtern vorhanden. Zuerst die Segmentierung ausführen.",
+    },
+    "error.filter.provider": {
+        "en": "Provider error during relevance filtering: {fehler} Segments decided so far are stored; rerun the filter to resume.",
+        "de": "Provider-Fehler beim Relevanzfilter: {fehler} Bereits entschiedene Segmente sind gespeichert; Filter erneut starten, um fortzusetzen.",
+    },
+    "cli.filter.help": {
+        "en": "Run the two-stage relevance filter over all segments",
+        "de": "Zweistufigen Relevanzfilter über alle Segmente laufen lassen",
+    },
+    "cli.args.filter_alle": {
+        "en": "Re-evaluate all segments (default: only undecided ones)",
+        "de": "Alle Segmente neu bewerten (Standard: nur unentschiedene)",
+    },
+    "cli.filter.progress": {
+        "en": "{done}/{total} segments checked",
+        "de": "{done}/{total} Segmente geprüft",
+    },
+    "cli.filter.done": {
+        "en": "Relevance filter finished: {n_relevant} relevant, {n_irrelevant} discarded, {n_fehler} kept after invalid answers (fail-open), {n_uebersprungen} already decided.",
+        "de": "Relevanzfilter abgeschlossen: {n_relevant} relevant, {n_irrelevant} verworfen, {n_fehler} nach ungültigen Antworten behalten (fail-open), {n_uebersprungen} bereits entschieden.",
+    },
+
+    # --- coding guards ----------------------------------------------------
+    "error.coding.filter_ausstehend": {
+        "en": "The relevance filter is enabled, but {n} segments are still undecided. Run 'kodiak filter' first (or use the filter card in the dashboard).",
+        "de": "Der Relevanzfilter ist aktiviert, aber {n} Segmente sind noch unentschieden. Zuerst ‚kodiak filter‘ ausführen (oder die Filter-Karte im Dashboard nutzen).",
+    },
+    "error.coding.keine_relevanten": {
+        "en": "The relevance filter discarded every segment — nothing to code.",
+        "de": "Der Relevanzfilter hat alle Segmente verworfen — nichts zu codieren.",
+    },
+
+    # --- Bundestag importer -----------------------------------------------
+    "error.importers.btp.wahlperioden_fehlt": {
+        "en": "Parameter 'wahlperioden' (list of election periods, each 19 or higher) is required.",
+        "de": "Parameter ‚wahlperioden‘ (Liste von Wahlperioden, jeweils mindestens 19) ist erforderlich.",
+    },
+    "error.importers.btp.wahlperiode_ungueltig": {
+        "en": "Election period '{wert}' is invalid: the structured open-data XML starts with period 19.",
+        "de": "Wahlperiode ‚{wert}‘ ist ungültig: Das strukturierte Open-Data-XML beginnt mit Wahlperiode 19.",
+    },
+    "error.importers.btp.datum_ungueltig": {
+        "en": "Parameter '{feld}' is not an ISO date (YYYY-MM-DD): {wert}",
+        "de": "Parameter ‚{feld}‘ ist kein ISO-Datum (JJJJ-MM-TT): {wert}",
+    },
+    "error.importers.btp.xml_ungueltig": {
+        "en": "Cannot parse plenary protocol XML '{datei}': {fehler}",
+        "de": "Plenarprotokoll-XML ‚{datei}‘ kann nicht gelesen werden: {fehler}",
+    },
+    "error.importers.btp.download_fehlgeschlagen": {
+        "en": "Download from the Bundestag open-data portal failed ({fehler}) and no cached XML exists in daten/eingang/. Check the connection, or place XML files there and set 'offline: true'.",
+        "de": "Download vom Open-Data-Portal des Bundestags fehlgeschlagen ({fehler}) und kein zwischengespeichertes XML in daten/eingang/ vorhanden. Verbindung prüfen oder XML-Dateien dort ablegen und ‚offline: true‘ setzen.",
+    },
+    "error.importers.btp.keine_dateien": {
+        "en": "No plenary protocol XML found: nothing was downloaded and daten/eingang/ contains no matching files.",
+        "de": "Kein Plenarprotokoll-XML gefunden: Es wurde nichts heruntergeladen und daten/eingang/ enthält keine passenden Dateien.",
+    },
+
+    # --- review / _relevanz -----------------------------------------------
+    "ui.review.relevanz_frage": {
+        "en": "Is this segment relevant to the research question?",
+        "de": "Ist dieses Segment für die Untersuchungsfrage relevant?",
+    },
+    "ui.review.relevanz_hinweis": {
+        "en": "Answer this first — the category questions appear only for relevant segments.",
+        "de": "Zuerst beantworten — die Kategorienfragen erscheinen nur bei relevanten Segmenten.",
+    },
+    "ui.review.relevanz_ja": {"en": "Relevant", "de": "Relevant"},
+    "ui.review.relevanz_nein": {"en": "Not relevant", "de": "Nicht relevant"},
+    "error.review.relevanz_wert": {
+        "en": "Column '_relevanz' contains an invalid value '{wert}' (allowed: ja/nein, yes/no, 1/0).",
+        "de": "Spalte ‚_relevanz‘ enthält einen ungültigen Wert ‚{wert}‘ (erlaubt: ja/nein, yes/no, 1/0).",
+    },
+    "error.review.relevanz_fehlt": {
+        "en": "Row {zeile}: '_relevanz' is required for stratum 'gefiltert' rows.",
+        "de": "Zeile {zeile}: ‚_relevanz‘ ist für Zeilen des Stratums ‚gefiltert‘ erforderlich.",
+    },
+    "error.review.variablen_bei_nein": {
+        "en": "Row {zeile}: variable cells must be empty when '_relevanz' is 'nein'.",
+        "de": "Zeile {zeile}: Variablenfelder müssen leer sein, wenn ‚_relevanz‘ ‚nein‘ ist.",
+    },
+
+    # --- dashboard filter card --------------------------------------------
+    "ui.dashboard.card_filter.title": {
+        "en": "Relevance filter",
+        "de": "Relevanzfilter",
+    },
+    "ui.dashboard.card_filter.desc": {
+        "en": "Two-stage filter: keywords and/or a cheap LLM decide which segments get coded.",
+        "de": "Zweistufiger Filter: Schlagwörter und/oder ein günstiges LLM entscheiden, welche Segmente codiert werden.",
+    },
+    "ui.dashboard.card_filter.status": {
+        "en": "{relevant} relevant · {irrelevant} discarded · {offen} undecided",
+        "de": "{relevant} relevant · {irrelevant} verworfen · {offen} unentschieden",
+    },
+    "ui.dashboard.card_filter.alle": {
+        "en": "Re-evaluate all segments",
+        "de": "Alle Segmente neu bewerten",
+    },
+    "ui.dashboard.card_filter.start": {"en": "Run filter", "de": "Filter starten"},
+    "ui.dashboard.card_filter.running": {
+        "en": "Filter running…",
+        "de": "Filter läuft…",
+    },
+    "ui.dashboard.card_filter.done": {
+        "en": "Filter finished: {n_relevant} relevant, {n_irrelevant} discarded.",
+        "de": "Filter abgeschlossen: {n_relevant} relevant, {n_irrelevant} verworfen.",
+    },
+
+    # --- wizard/settings (pruefung section) -------------------------------
+    "ui.wizard.step6.gefiltert_prozent": {
+        "en": "Sample of discarded segments (%)",
+        "de": "Stichprobe verworfener Segmente (%)",
+    },
+    "ui.wizard.step6.gefiltert_min_n": {
+        "en": "Minimum discarded-sample size",
+        "de": "Mindestgröße der Verworfenen-Stichprobe",
+    },
+    "ui.wizard.step6.gefiltert_hilfe": {
+        "en": "Humans blindly judge a random sample of discarded segments so the filter's false-negative rate can be estimated.",
+        "de": "Menschen beurteilen blind eine Zufallsstichprobe verworfener Segmente, damit die False-Negative-Quote des Filters geschätzt werden kann.",
+    },
+
+    # --- analyze / reports (FN + timeseries) ------------------------------
+    "cli.analyze.fn_quote": {
+        "en": "False-negative estimate of the relevance filter: {quote} ({n_relevant} of {n_bewertet} discarded segments judged relevant; 95 % CI {ci_low}–{ci_high}).",
+        "de": "False-Negative-Schätzung des Relevanzfilters: {quote} ({n_relevant} von {n_bewertet} verworfenen Segmenten als relevant beurteilt; 95-%-KI {ci_low}–{ci_high}).",
+    },
+    "report.fn_titel": {
+        "en": "Relevance-filter validation",
+        "de": "Validierung des Relevanzfilters",
+    },
+    "report.fn_schaetzung": {
+        "en": "False-negative estimate: {quote} of the discarded segments were judged relevant by human coders ({n_relevant} of {n_bewertet}; 95 % CI {ci_low}–{ci_high}; {n_codierer} coder(s), sample of {n_stichprobe} from {n_verworfen} discarded segments).",
+        "de": "False-Negative-Schätzung: {quote} der verworfenen Segmente wurden von menschlichen Codierern als relevant beurteilt ({n_relevant} von {n_bewertet}; 95-%-KI {ci_low}–{ci_high}; {n_codierer} Codierer, Stichprobe von {n_stichprobe} aus {n_verworfen} verworfenen Segmenten).",
+    },
+    "workflow.analyze.warn_undatiert": {
+        "en": "{n} segments have no usable date and were excluded from the time series.",
+        "de": "{n} Segmente ohne verwertbares Datum wurden aus der Zeitreihe ausgeschlossen.",
+    },
+    "workflow.analyze.warn_reihe_fehlt": {
+        "en": "External series '{name}': file '{datei}' not found — column skipped.",
+        "de": "Externe Reihe ‚{name}‘: Datei ‚{datei}‘ nicht gefunden — Spalte übersprungen.",
+    },
+    "error.aggregate.reihe_format": {
+        "en": "External series '{name}': expected columns 'datum,wert' in '{datei}'.",
+        "de": "Externe Reihe ‚{name}‘: erwartet Spalten ‚datum,wert‘ in ‚{datei}‘.",
+    },
+
+    # --- results page -----------------------------------------------------
+    "ui.results.zeitreihe": {"en": "Time series (CSV)", "de": "Zeitreihe (CSV)"},
+    "ui.results.methodenbericht": {
+        "en": "Methods report (Markdown)",
+        "de": "Methodenbericht (Markdown)",
+    },
+
+    # --- methods report (report.methode.*) --------------------------------
+    "report.methode.titel": {"en": "Methods report", "de": "Methodenbericht"},
+    "report.methode.generiert": {
+        "en": "Auto-generated by kodiak on {datum}. Every figure is traceable to raw responses in the project database and in ergebnisse/log/.",
+        "de": "Automatisch erzeugt von kodiak am {datum}. Jede Zahl ist bis zu den Rohantworten in der Projektdatenbank und in ergebnisse/log/ rückverfolgbar.",
+    },
+    "report.methode.h_daten": {
+        "en": "Data source and corpus",
+        "de": "Datenquelle und Korpus",
+    },
+    "report.methode.daten_quelle": {
+        "en": "Importer: {importer}",
+        "de": "Importer: {importer}",
+    },
+    "report.methode.daten_params": {
+        "en": "Import parameters: {params}",
+        "de": "Import-Parameter: {params}",
+    },
+    "report.methode.daten_zeitraum": {
+        "en": "Import period (first/last document added): {von} – {bis}",
+        "de": "Importzeitraum (erstes/letztes Dokument angelegt): {von} – {bis}",
+    },
+    "report.methode.daten_n": {
+        "en": "{n_dokumente} documents, {n_segmente} segments (segmentation: {strategie}).",
+        "de": "{n_dokumente} Dokumente, {n_segmente} Segmente (Segmentierung: {strategie}).",
+    },
+    "report.methode.h_filter": {"en": "Relevance filter", "de": "Relevanzfilter"},
+    "report.methode.filter_inaktiv": {
+        "en": "No relevance filter was used; every segment was coded.",
+        "de": "Es wurde kein Relevanzfilter eingesetzt; alle Segmente wurden codiert.",
+    },
+    "report.methode.filter_aktiv": {
+        "en": "Two-stage relevance filter (method: {methode}). {n_relevant} of {n_gesamt} segments were kept ({quote}); {n_irrelevant} were discarded.",
+        "de": "Zweistufiger Relevanzfilter (Methode: {methode}). {n_relevant} von {n_gesamt} Segmenten wurden behalten ({quote}); {n_irrelevant} wurden verworfen.",
+    },
+    "report.methode.filter_schlagwoerter": {
+        "en": "Keywords: {liste}",
+        "de": "Schlagwörter: {liste}",
+    },
+    "report.methode.filter_modell": {
+        "en": "Confirmation model: {modell}",
+        "de": "Bestätigungsmodell: {modell}",
+    },
+    "report.methode.h_modelle": {"en": "Coders (models)", "de": "Codierer (Modelle)"},
+    "report.methode.mod_name": {"en": "Name", "de": "Name"},
+    "report.methode.mod_provider": {"en": "Provider", "de": "Provider"},
+    "report.methode.mod_id": {"en": "Model ID", "de": "Modell-ID"},
+    "report.methode.mod_params": {"en": "Parameters", "de": "Parameter"},
+    "report.methode.mod_runs": {
+        "en": "Runs (period, status)",
+        "de": "Läufe (Zeitraum, Status)",
+    },
+    "report.methode.h_prompts": {"en": "Prompt versions", "de": "Prompt-Versionen"},
+    "report.methode.prompts_hinweis": {
+        "en": "All prompt/codebook versions that were ever coded with are listed, including pilot iterations — this documents the search process and counters selective reporting.",
+        "de": "Alle Prompt-/Codebuch-Versionen, mit denen jemals codiert wurde, sind aufgeführt, einschließlich Pilot-Iterationen — das dokumentiert den Suchprozess und beugt selektivem Berichten vor.",
+    },
+    "report.methode.prompt_aktiv": {"en": "active", "de": "aktiv"},
+    "report.methode.h_codierung": {"en": "Coding procedure", "de": "Codierverfahren"},
+    "report.methode.codierung_text": {
+        "en": "Each segment was coded independently by every active model (k = {k} repetition(s) per segment and variable). Every answer was validated: JSON schema, allowed categories, and a literal quote check against the segment. Invalid answers received one retry and were otherwise stored as invalid and excluded from all analyses.",
+        "de": "Jedes Segment wurde von jedem aktiven Modell unabhängig codiert (k = {k} Wiederholung(en) pro Segment und Variable). Jede Antwort wurde validiert: JSON-Schema, erlaubte Kategorien und wörtlicher Beleg-Check gegen das Segment. Ungültige Antworten erhielten einen Wiederholungsversuch und wurden andernfalls als ungültig gespeichert und aus allen Auswertungen ausgeschlossen.",
+    },
+    "report.methode.h_stichprobe": {
+        "en": "Manual review sample",
+        "de": "Manuelle Prüfstichprobe",
+    },
+    "report.methode.stichprobe_design": {
+        "en": "Stratified random sample over time: {n_zufall} segments ({p_zufall} of the coded population; configured: {prozent} %, minimum {min_n}).",
+        "de": "Geschichtete Zufallsstichprobe über den Zeitraum: {n_zufall} Segmente ({p_zufall} der codierten Population; konfiguriert: {prozent} %, Minimum {min_n}).",
+    },
+    "report.methode.stichprobe_dissens": {
+        "en": "Additionally {n_dissens} disagreement cases (separate stratum; diagnostic only, never part of a reportable value).",
+        "de": "Zusätzlich {n_dissens} Dissens-Fälle (eigenes Stratum; nur diagnostisch, nie Teil eines berichtbaren Werts).",
+    },
+    "report.methode.stichprobe_gefiltert": {
+        "en": "Additionally {n_gefiltert} discarded segments ({p_gefiltert} of the discarded population) for the false-negative estimate.",
+        "de": "Zusätzlich {n_gefiltert} verworfene Segmente ({p_gefiltert} der verworfenen Population) für die False-Negative-Schätzung.",
+    },
+    "report.methode.stichprobe_fehlt": {
+        "en": "No review sample has been drawn yet.",
+        "de": "Es wurde noch keine Prüfstichprobe gezogen.",
+    },
+    "report.methode.h_reliabilitaet": {"en": "Reliability", "de": "Reliabilität"},
+    "report.methode.rel_hinweis": {
+        "en": "The primary reportable figure is human×LLM agreement on the random sample. Agreement between LLMs is reported strictly as consistency between models — correlated errors mean it must never be read as evidence of validity.",
+        "de": "Die primäre berichtbare Kennzahl ist die Mensch×LLM-Übereinstimmung auf der Zufallsstichprobe. Übereinstimmung zwischen LLMs wird ausschließlich als Konsistenz zwischen Modellen berichtet — wegen korrelierter Fehler darf sie nie als Validitätsnachweis gelesen werden.",
+    },
+    "report.methode.h_invalid": {
+        "en": "Invalid-answer rates",
+        "de": "Quoten ungültiger Antworten",
+    },
+    "report.methode.h_zeitreihe": {"en": "Time aggregation", "de": "Zeitaggregation"},
+    "report.methode.zeitreihe_text": {
+        "en": "Codings were aggregated per {zeiteinheit} (consensus per segment: mode for nominal, median for ordinal variables); salience = share of relevant segments per period. External series merged: {reihen}.",
+        "de": "Codierungen wurden pro {zeiteinheit} aggregiert (Konsens pro Segment: Modus bei nominalen, Median bei ordinalen Variablen); Salienz = Anteil relevanter Segmente pro Zeiteinheit. Zusammengeführte externe Reihen: {reihen}.",
+    },
+    "report.methode.zeitreihe_keine": {
+        "en": "No time aggregation was configured.",
+        "de": "Es wurde keine Zeitaggregation konfiguriert.",
+    },
+    "report.methode.h_datenschutz": {"en": "Data protection", "de": "Datenschutz"},
+    "report.methode.datenschutz_text": {
+        "en": "During coding, segment texts (and, where enabled, shortened document context) were transmitted to the following providers: {liste}. Local models (Ollama, mock) process data only on the local machine.",
+        "de": "Bei der Codierung wurden Segmenttexte (und, wo aktiviert, gekürzter Dokumentkontext) an folgende Anbieter übermittelt: {liste}. Lokale Modelle (Ollama, Mock) verarbeiten Daten ausschließlich auf dem lokalen Rechner.",
+    },
+    "report.methode.h_repro": {"en": "Reproducibility", "de": "Reproduzierbarkeit"},
+    "report.methode.repro_text": {
+        "en": "Temperature, seed and all model parameters per coder are recorded in the table above and in the project database (coders.params_json). Raw responses as well as config and codebook snapshots are archived under ergebnisse/log/.",
+        "de": "Temperature, Seed und alle Modellparameter pro Codierer sind in der Tabelle oben und in der Projektdatenbank (coders.params_json) festgehalten. Rohantworten sowie Config- und Codebuch-Snapshots sind unter ergebnisse/log/ archiviert.",
+    },
+    "report.methode.repro_ollama": {
+        "en": "Ollama model {name}: digest {digest}, quantization {quant}.",
+        "de": "Ollama-Modell {name}: Digest {digest}, Quantisierung {quant}.",
+    },
+    "report.methode.h_limitationen": {"en": "Limitations", "de": "Limitationen"},
+    "report.methode.lim_1": {
+        "en": "LLMs are not perfectly deterministic even at temperature 0; repeated runs can differ slightly. Repetitions (k > 1) make intra-coder consistency measurable.",
+        "de": "LLMs sind auch bei Temperature 0 nicht perfekt deterministisch; wiederholte Läufe können leicht abweichen. Wiederholungen (k > 1) machen Intra-Coder-Konsistenz messbar.",
+    },
+    "report.methode.lim_2": {
+        "en": "Errors of different LLMs are correlated (shared training data and failure modes); agreement between models must not be read as validity.",
+        "de": "Fehler verschiedener LLMs sind korreliert (geteilte Trainingsdaten und Fehlermuster); Übereinstimmung zwischen Modellen darf nicht als Validität gelesen werden.",
+    },
+    "report.methode.lim_3": {
+        "en": "Training-data contamination cannot be ruled out: models may have seen the analyzed texts or commentary about them during training.",
+        "de": "Trainingsdaten-Kontamination ist nicht auszuschließen: Modelle können die untersuchten Texte oder Kommentare dazu im Training gesehen haben.",
+    },
+    "report.methode.lim_4": {
+        "en": "LLM-coded variables carry non-classical measurement error; downstream analyses should account for it (e.g. design-based supervised learning, DSL).",
+        "de": "LLM-codierte Variablen tragen nicht-klassischen Messfehler; nachgelagerte Analysen sollten ihn berücksichtigen (z. B. design-based supervised learning, DSL).",
+    },
+    "report.methode.lim_5": {
+        "en": "API-hosted models can be changed or shut down without notice; for publication-critical runs prefer open, locally versioned models and keep a validated open-weight backup model.",
+        "de": "API-Modelle können unangekündigt verändert oder abgeschaltet werden; für publikationskritische Läufe offene, lokal versionierte Modelle bevorzugen und ein mitvalidiertes Open-Weight-Backup-Modell pflegen.",
+    },
 }
 
 

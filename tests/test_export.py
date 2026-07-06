@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from kodiak.config import load_codebuch
+from kodiak.config import RELEVANZ_VARIABLE, load_codebuch
 from kodiak.db import Database
 from kodiak.export import consensus, export_all, export_long, export_wide
 
@@ -228,4 +228,51 @@ def test_export_all_returns_both_paths(tmp_path):
     names = {p.name for p in paths}
     assert names == {"datensatz.csv", "datensatz_wide.csv"}
     assert all(p.exists() for p in paths)
+    db.close()
+
+
+# --------------------------------------------------------------------------- #
+# _relevanz exclusion (M4 §1.6)
+# --------------------------------------------------------------------------- #
+def _add_relevanz_coding(db, pv, *, segment_id: int, value: str = "1"):
+    """Insert one human ``_relevanz`` coding via the human-coder path."""
+    h = db.get_or_create_coder(type="human", name="human-rel")
+    run_h = db.create_run(coder_id=h, prompt_version_id=pv)
+    db.insert_coding(
+        segment_id=segment_id, coder_id=h, run_id=run_h, prompt_version_id=pv,
+        variable=RELEVANZ_VARIABLE, value=value, quotes=[], rationale=None,
+        raw_response="", valid=True, error=None,
+    )
+    return h
+
+
+def test_export_long_excludes_relevanz(tmp_path):
+    db, codebuch, pv = _build_db(tmp_path, with_dates=True)
+    _add_relevanz_coding(db, pv, segment_id=1)
+    _add_relevanz_coding(db, pv, segment_id=2, value="0")
+
+    path = export_long(db, codebuch, prompt_version_id=pv, out_dir=tmp_path / "e")
+    df = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8")
+
+    assert RELEVANZ_VARIABLE not in set(df["variable"])
+    # Regression: the 8 real codings are unchanged; the 2 _relevanz rows dropped.
+    assert len(df) == 8
+    assert set(df["variable"]) == {"haltung", "fokus"}
+    db.close()
+
+
+def test_export_wide_excludes_relevanz(tmp_path):
+    db, codebuch, pv = _build_db(tmp_path, with_dates=True)
+    _add_relevanz_coding(db, pv, segment_id=1)
+
+    path = export_wide(db, codebuch, prompt_version_id=pv, out_dir=tmp_path / "e")
+    df = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8")
+
+    # No column mentions the reserved variable...
+    assert not any(RELEVANZ_VARIABLE in col for col in df.columns)
+    # ...and a human relevance-only coder never spawns per-coder columns.
+    assert not any(col.startswith("human-rel__") for col in df.columns)
+    # Regression: consensus columns + segment count unchanged.
+    assert len(df) == 2
+    assert df[df["segment_id"] == "1"].iloc[0]["konsens__haltung"] == "2"
     db.close()

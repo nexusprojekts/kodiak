@@ -24,7 +24,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from kodiak import workflow
-from kodiak.config import KodiakError, ProjectPaths
+from kodiak.config import RELEVANZ_VARIABLE, KodiakError, ProjectPaths
 from kodiak.i18n import t
 from kodiak.ui import state
 
@@ -90,10 +90,15 @@ def render(paths: ProjectPaths) -> None:
         return
     _render_redraw_hint(paths)
 
+    # When the relevance filter is active, every card opens with the relevance
+    # question and a "not relevant" verdict completes the card without any
+    # variable coding (M4_CONTRACT §1.10). Filter off -> flow identical to M3.
+    filter_active = bool(config.relevanzfilter and config.relevanzfilter.aktiv)
+
     # 4. Coder start screen until a coder is chosen for this session.
     coder_name = st.session_state.get(_KEY_CODER)
     if not coder_name:
-        _render_coder_start(db, codebuch, items, pv)
+        _render_coder_start(db, codebuch, items, pv, filter_active)
         return
 
     # Recompute the coder's session from the DB every render (pause/resume: the
@@ -102,14 +107,21 @@ def render(paths: ProjectPaths) -> None:
         db, codebuch, coder_name=coder_name, items=items, prompt_version_id=pv
     )
 
-    _render_progress(review)
+    # ``review.done`` from the workflow only counts segments with every codebook
+    # variable coded; with the filter active a "not relevant" segment is also
+    # complete, so the done set is recomputed here (filter-aware). Filter off ->
+    # this yields exactly ``review.done``.
+    done = _done_ids(db, codebuch, review.coder_id, pv, review.order,
+                     filter_active=filter_active)
+
+    _render_progress(review, done)
 
     # 9 (completion). Every drawn segment is fully coded.
-    if review.total and len(review.done) >= review.total:
+    if review.total and len(done) >= review.total:
         st.success(t("ui.review.fertig", total=review.total))
         return
 
-    _render_card(db, codebuch, review, pv)
+    _render_card(db, codebuch, review, pv, filter_active=filter_active)
 
 
 # --------------------------------------------------------------------------- #
@@ -170,7 +182,7 @@ def _render_redraw_hint(paths: ProjectPaths) -> None:
 # --------------------------------------------------------------------------- #
 # Coder start screen (step 4)
 # --------------------------------------------------------------------------- #
-def _render_coder_start(db, codebuch, items, pv: int) -> None:
+def _render_coder_start(db, codebuch, items, pv: int, filter_active: bool) -> None:
     """Pick an existing human coder or name a new one, then start the session."""
     existing = [r["name"] for r in db.list_coders(type="human")]
     options = ["—", *existing]
@@ -187,28 +199,30 @@ def _render_coder_start(db, codebuch, items, pv: int) -> None:
     review = workflow.start_review(
         db, codebuch, coder_name=name, items=items, prompt_version_id=pv
     )
+    done = _done_ids(db, codebuch, review.coder_id, pv, review.order,
+                     filter_active=filter_active)
     st.session_state[_KEY_CODER] = name
-    st.session_state[_KEY_POS] = _first_undone(review)
+    st.session_state[_KEY_POS] = _first_undone(review.order, done)
     st.rerun()
 
 
 # --------------------------------------------------------------------------- #
 # Card (steps 5–9)
 # --------------------------------------------------------------------------- #
-def _render_progress(review) -> None:
+def _render_progress(review, done: set[int]) -> None:
     """Step 5 (progress bar + position line)."""
     total = review.total or 1
-    st.progress(len(review.done) / total)
+    st.progress(len(done) / total)
     st.caption(
-        t("ui.review.fortschritt", done=len(review.done), total=review.total)
+        t("ui.review.fortschritt", done=len(done), total=review.total)
     )
 
 
-def _render_card(db, codebuch, review, pv: int) -> None:
+def _render_card(db, codebuch, review, pv: int, *, filter_active: bool) -> None:
     """Render the current segment card: context, text, buttons, notes, nav."""
     pos = st.session_state.get(_KEY_POS)
     if pos is None:
-        pos = _first_undone(review)
+        pos = 0
     pos = max(0, min(pos, review.total - 1))
     st.session_state[_KEY_POS] = pos
 
@@ -222,17 +236,38 @@ def _render_card(db, codebuch, review, pv: int) -> None:
     _render_segment_text(segment["text"])
 
     saved = _saved_values(db, review.coder_id, pv, segment_id)
-    active_var = _active_variable(codebuch, saved)
     run_id = _run_id(db, review.coder_id, pv)
 
-    # Step 6: category buttons; only the active variable carries shortcut prefixes.
-    for var in codebuch.variablen:
-        _render_variable(
-            db, codebuch, review, pv, run_id, segment_id, var, saved, active_var
-        )
+    # With the filter active every card opens with the relevance question; the
+    # variable buttons only follow a "relevant" verdict (M4_CONTRACT §1.10).
+    shortcuts = False
+    if filter_active:
+        relevanz = saved.get(RELEVANZ_VARIABLE)
+        _render_relevanz(db, codebuch, review, pv, run_id, segment_id, relevanz)
+        if relevanz == "1":
+            active_var = _active_variable(codebuch, saved)
+            for var in codebuch.variablen:
+                _render_variable(
+                    db, codebuch, review, pv, run_id, segment_id, var, saved,
+                    active_var, filter_active=filter_active,
+                )
+            shortcuts = active_var is not None
+        else:
+            # Unanswered -> the j/n relevance shortcuts are live; a "not
+            # relevant" verdict leaves the card complete (no shortcuts).
+            shortcuts = relevanz is None
+    else:
+        active_var = _active_variable(codebuch, saved)
+        # Step 6: category buttons; only the active variable carries shortcuts.
+        for var in codebuch.variablen:
+            _render_variable(
+                db, codebuch, review, pv, run_id, segment_id, var, saved,
+                active_var, filter_active=filter_active,
+            )
+        shortcuts = active_var is not None
 
-    # Step 7: best-effort keyboard shortcuts for the active variable.
-    _render_keyboard(active_var)
+    # Step 7: best-effort keyboard shortcuts for the active question.
+    _render_keyboard(shortcuts)
     st.caption(t("ui.review.tastatur"))
 
     # Step 8: comment / uncertain / find notes.
@@ -240,6 +275,32 @@ def _render_card(db, codebuch, review, pv: int) -> None:
 
     # Step 9: free movement across the sample (corrections + late notes).
     _render_nav(review, pos)
+
+
+def _render_relevanz(db, codebuch, review, pv, run_id, segment_id, relevanz) -> None:
+    """Relevance question shown first on every card while the filter is active.
+
+    The two verdict buttons carry the ``j``/``n`` shortcut prefixes (same
+    mechanism as the variable buttons), so the keyboard listener clicks them.
+    The active verdict is highlighted; re-clicking corrects an earlier answer.
+    """
+    st.markdown(f"**{t('ui.review.relevanz_frage')}**")
+    st.caption(t("ui.review.relevanz_hinweis"))
+    ja_col, nein_col = st.columns(2)
+    ja_label = f"j{_SEP}{t('ui.review.relevanz_ja')}"
+    nein_label = f"n{_SEP}{t('ui.review.relevanz_nein')}"
+    if ja_col.button(
+        ja_label,
+        key="review_rel_ja",
+        type="primary" if relevanz == "1" else "secondary",
+    ):
+        _pick_relevanz(db, codebuch, review, pv, run_id, segment_id, "1")
+    if nein_col.button(
+        nein_label,
+        key="review_rel_nein",
+        type="primary" if relevanz == "0" else "secondary",
+    ):
+        _pick_relevanz(db, codebuch, review, pv, run_id, segment_id, "0")
 
 
 def _render_context(segment, document) -> None:
@@ -287,7 +348,8 @@ def _render_segment_text(text: str) -> None:
 
 
 def _render_variable(
-    db, codebuch, review, pv, run_id, segment_id, var, saved, active_var
+    db, codebuch, review, pv, run_id, segment_id, var, saved, active_var,
+    *, filter_active: bool,
 ) -> None:
     """Render one variable's category buttons (step 6)."""
     st.markdown(f"**{var.name}**")
@@ -305,10 +367,12 @@ def _render_variable(
             type="primary" if saved_val == wert else "secondary",
         )
         if clicked:
-            _pick(db, codebuch, review, pv, run_id, segment_id, var.name, wert)
+            _pick(db, codebuch, review, pv, run_id, segment_id, var.name, wert,
+                  filter_active=filter_active)
 
 
-def _pick(db, codebuch, review, pv, run_id, segment_id, variable, value) -> None:
+def _pick(db, codebuch, review, pv, run_id, segment_id, variable, value,
+          *, filter_active: bool) -> None:
     """Persist a category pick; auto-advance once the segment is complete."""
     workflow.save_human_value(
         db,
@@ -321,22 +385,85 @@ def _pick(db, codebuch, review, pv, run_id, segment_id, variable, value) -> None
         value=value,
     )
     saved = _saved_values(db, review.coder_id, pv, segment_id)
-    if set(codebuch.variablen_namen()) <= set(saved):
-        done = _done_ids(db, codebuch, review.coder_id, pv)
+    if _is_complete(codebuch, saved, filter_active=filter_active):
+        done = _done_ids(db, codebuch, review.coder_id, pv, review.order,
+                         filter_active=filter_active)
         pos = st.session_state.get(_KEY_POS, 0)
         st.session_state[_KEY_POS] = _next_undone(review.order, done, pos)
         st.toast(t("ui.review.saved"))
     st.rerun()
 
 
-def _render_keyboard(active_var) -> None:
+def _pick_relevanz(db, codebuch, review, pv, run_id, segment_id, value) -> None:
+    """Persist the ``_relevanz`` verdict; "not relevant" completes the card.
+
+    ``value`` is ``"1"`` (relevant) or ``"0"`` (not relevant). "Relevant" just
+    reveals the variable buttons (segment still needs coding). "Not relevant"
+    completes the card immediately -> advance to the next undone segment.
+    """
+    _save_relevanz(
+        db,
+        coder_id=review.coder_id,
+        run_id=run_id,
+        prompt_version_id=pv,
+        segment_id=segment_id,
+        value=value,
+    )
+    if value == "0":
+        done = _done_ids(db, codebuch, review.coder_id, pv, review.order,
+                         filter_active=True)
+        pos = st.session_state.get(_KEY_POS, 0)
+        st.session_state[_KEY_POS] = _next_undone(review.order, done, pos)
+        st.toast(t("ui.review.saved"))
+    st.rerun()
+
+
+def _save_relevanz(db, *, coder_id, run_id, prompt_version_id, segment_id, value) -> None:
+    """Store one human ``_relevanz`` verdict (``variable=RELEVANZ_VARIABLE``).
+
+    Persisted through the same DB path as variable clicks (``valid=1``,
+    ``raw_response=""``): the prior verdict is deleted first so re-clicking
+    corrects the answer, and any segment comment carried on the row is preserved.
+    ``_relevanz`` is not a codebook variable, so ``save_human_value`` (which
+    validates against the codebook) cannot be reused here.
+    """
+    rationale: str | None = None
+    for c in db.codings_by_coder(coder_id=coder_id, prompt_version_id=prompt_version_id):
+        if int(c["segment_id"]) == segment_id and c["variable"] == RELEVANZ_VARIABLE:
+            rationale = c["rationale"]
+            break
+    db.delete_coding(
+        segment_id=segment_id,
+        coder_id=coder_id,
+        variable=RELEVANZ_VARIABLE,
+        prompt_version_id=prompt_version_id,
+        repeat_index=0,
+    )
+    db.insert_coding(
+        segment_id=segment_id,
+        coder_id=coder_id,
+        run_id=run_id,
+        prompt_version_id=prompt_version_id,
+        variable=RELEVANZ_VARIABLE,
+        value=value,
+        quotes=[],
+        rationale=rationale,
+        raw_response="",
+        valid=True,
+        error=None,
+        repeat_index=0,
+    )
+
+
+def _render_keyboard(enabled: bool) -> None:
     """Step 7: click the button whose text starts with the pressed key + sep.
 
-    Best-effort vanilla JS on the parent document; only the active variable's
-    buttons carry a prefix, so the match is unambiguous. Untestable in AppTest —
-    the mouse path always works and is what the tests exercise.
+    Best-effort vanilla JS on the parent document; only the active question's
+    buttons (the active variable, or the relevance verdict) carry a prefix, so
+    the match is unambiguous. Untestable in AppTest — the mouse path always works
+    and is what the tests exercise.
     """
-    if active_var is None:
+    if not enabled:
         return
     script = """
     <script>
@@ -485,6 +612,22 @@ def _active_variable(codebuch, saved: dict[str, str]) -> str | None:
     return None
 
 
+def _is_complete(codebuch, saved: dict[str, str], *, filter_active: bool) -> bool:
+    """Whether a card is fully answered.
+
+    Filter off: every codebook variable has a value. Filter on: ``_relevanz``
+    must be answered and, when relevant (``"1"``), every codebook variable too;
+    a "not relevant" (``"0"``) verdict completes the card on its own.
+    """
+    if filter_active:
+        relevanz = saved.get(RELEVANZ_VARIABLE)
+        if relevanz is None:
+            return False
+        if relevanz == "0":
+            return True
+    return set(codebuch.variablen_namen()) <= set(saved)
+
+
 def _existing_comment(db, coder_id: int, pv: int, segment_id: int) -> str:
     """First non-``None`` rationale of this coder on the segment (else ``""``)."""
     for c in db.codings_by_coder(coder_id=coder_id, prompt_version_id=pv):
@@ -493,21 +636,29 @@ def _existing_comment(db, coder_id: int, pv: int, segment_id: int) -> str:
     return ""
 
 
-def _done_ids(db, codebuch, coder_id: int, pv: int) -> set[int]:
-    """Segment ids this coder has valid values for on every codebook variable."""
-    var_names = set(codebuch.variablen_namen())
-    coded: dict[int, set[str]] = defaultdict(set)
+def _done_ids(
+    db, codebuch, coder_id: int, pv: int, order: list[int], *, filter_active: bool
+) -> set[int]:
+    """Segment ids (restricted to ``order``) whose card this coder has completed.
+
+    Filter-aware: a "not relevant" ``_relevanz`` verdict completes a card without
+    any variable coding. Filter off -> segments with every codebook variable
+    coded, i.e. exactly ``workflow.start_review``'s ``done`` set.
+    """
+    coded: dict[int, dict[str, str]] = defaultdict(dict)
     for c in db.codings_by_coder(coder_id=coder_id, prompt_version_id=pv):
         if int(c["valid"]) == 1:
-            coded[int(c["segment_id"])].add(c["variable"])
-    return {sid for sid, vs in coded.items() if var_names <= vs}
+            coded[int(c["segment_id"])][c["variable"]] = c["value"]
+    return {
+        sid
+        for sid in order
+        if _is_complete(codebuch, coded.get(sid, {}), filter_active=filter_active)
+    }
 
 
-def _first_undone(review) -> int:
+def _first_undone(order: list[int], done: set[int]) -> int:
     """Index of the first not-yet-done segment in the coder's order (else 0)."""
-    return next(
-        (i for i, sid in enumerate(review.order) if sid not in review.done), 0
-    )
+    return next((i for i, sid in enumerate(order) if sid not in done), 0)
 
 
 def _next_undone(order: list[int], done: set[int], current: int) -> int:

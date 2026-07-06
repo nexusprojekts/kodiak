@@ -37,9 +37,12 @@ import unicodedata
 from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import litellm
+import requests
 from litellm.exceptions import (
     APIConnectionError,
     InternalServerError,
@@ -405,6 +408,12 @@ class LiteLLMProvider:
             kwargs["api_key"] = self.api_key
         if response_format:
             kwargs["response_format"] = response_format
+        # Reproducibility (plan §8.4): request a fixed seed where the provider
+        # supports it; ``drop_params`` makes LiteLLM silently drop ``seed`` (and
+        # any other unsupported kwarg) for providers that do not accept it.
+        if self.modell.seed is not None:
+            kwargs["seed"] = self.modell.seed
+        kwargs["drop_params"] = True
 
         resp = litellm.completion(**kwargs)
         content = resp.choices[0].message.content or ""
@@ -416,6 +425,65 @@ class LiteLLMProvider:
             tokens_prompt=tokens_prompt,
             tokens_completion=tokens_completion,
         )
+
+
+def query_ollama_metadata(modell: ModellConfig, *, timeout: float = 5.0) -> dict:
+    """Best-effort Ollama model metadata (digest + quantization) for repro logging.
+
+    The API root is ``modell.base_url`` with a single trailing ``/v1`` stripped
+    (OpenAI-compatible base URLs point at ``.../v1``; Ollama's native endpoints
+    live at the root), falling back to ``http://localhost:11434``. The digest is
+    read from ``GET {root}/api/tags`` by matching ``models[].name`` against
+    ``modell.modell_id`` (also accepting the ``<id>:latest`` form and vice
+    versa); the quantization level from ``POST {root}/api/show`` with
+    ``{"model": modell_id}`` via ``details.quantization_level``.
+
+    This never blocks a coding run: any failure (network, JSON, missing keys)
+    yields ``None`` for the affected value and the function NEVER raises. The two
+    endpoints are probed independently, so a failing ``/api/show`` still keeps a
+    digest obtained from ``/api/tags``.
+    """
+    result: dict = {"ollama_digest": None, "ollama_quantisierung": None}
+    modell_id = modell.modell_id
+    if not modell_id:
+        return result
+
+    root = (modell.base_url or "").rstrip("/")
+    if root.endswith("/v1"):
+        root = root[: -len("/v1")]
+    if not root:
+        root = "http://localhost:11434"
+
+    # Names that should be treated as identical to the configured model id.
+    candidates = {modell_id}
+    if modell_id.endswith(":latest"):
+        candidates.add(modell_id[: -len(":latest")])
+    else:
+        candidates.add(f"{modell_id}:latest")
+
+    try:
+        resp = requests.get(f"{root}/api/tags", timeout=timeout)
+        resp.raise_for_status()
+        for entry in resp.json().get("models") or []:
+            if entry.get("name") in candidates:
+                digest = entry.get("digest")
+                result["ollama_digest"] = digest if isinstance(digest, str) else None
+                break
+    except Exception:
+        pass  # leave digest as None
+
+    try:
+        resp = requests.post(
+            f"{root}/api/show", json={"model": modell_id}, timeout=timeout
+        )
+        resp.raise_for_status()
+        details = resp.json().get("details") or {}
+        quant = details.get("quantization_level")
+        result["ollama_quantisierung"] = quant if isinstance(quant, str) else None
+    except Exception:
+        pass  # leave quantization as None
+
+    return result
 
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s")
@@ -642,6 +710,7 @@ def _coder_params(modell: ModellConfig) -> dict:
     """Reproducibility metadata stored on the coder row."""
     return {
         "temperature": modell.temperature,
+        "seed": modell.seed,
         "max_tokens": modell.max_tokens,
         "max_parallel": modell.max_parallel,
         "base_url": modell.base_url,
@@ -778,6 +847,7 @@ def run_coding(
     progress: Callable[[CodingProgress], None] | None = None,
     force_mock: bool = False,
     segment_ids: set[int] | None = None,
+    log_dir: Path | None = None,
 ) -> dict[str, dict]:
     """Code all segments with every active model, resume-safe and in parallel.
 
@@ -811,12 +881,32 @@ def run_coding(
     are unchanged: the UNIQUE constraint still governs what is (re)coded, so a
     later unrestricted run fills exactly the complement without re-coding the
     subset.
+
+    Relevance gating (M4): when ``config.relevanzfilter.aktiv`` only ``relevant=1``
+    segments are coded. The run refuses to start while any segment is still
+    undecided (``offen > 0`` → ``filter_ausstehend``) or when the filter discarded
+    everything (``keine_relevanten``); this guard fires even when ``segment_ids``
+    is passed, since pilot samples are drawn post-filter.
+
+    ``log_dir`` (default ``None``): when set, each run appends one JSONL line per
+    completed LLM call to ``log_dir/lauf_<run_id>.jsonl`` (raw response + valid/
+    invalid variables, or a provider-error line), guarded by one lock per file.
     """
     variablen = codebuch.variablen_namen()
     wiederholungen = config.codierung.wiederholungen
     dokument_kontext = config.codierung.dokument_kontext
     kostenlimit = config.codierung.kostenlimit_eur
     rf = response_format()
+
+    # Relevance gating: refuse to code while the filter left segments undecided,
+    # or when it discarded everything. Checked once up front (also with a pilot
+    # ``segment_ids`` subset, which is itself drawn from relevant segments).
+    if config.relevanzfilter.aktiv:
+        counts = db.count_segments_by_relevance()
+        if counts["offen"] > 0:
+            raise KodiakError(t("error.coding.filter_ausstehend", n=counts["offen"]))
+        if counts["relevant"] == 0:
+            raise KodiakError(t("error.coding.keine_relevanten"))
 
     results: dict[str, dict] = {}
     total_kosten = 0.0
@@ -833,12 +923,17 @@ def run_coding(
         else:
             effective = modell
         modell_name = effective.name
+        params = _coder_params(modell)
+        # Ollama digest/quantization are best-effort repro metadata captured at
+        # run start (never blocks a run). mock/force-mock coders skip the query.
+        if effective.provider == "ollama":
+            params = {**params, **query_ollama_metadata(modell)}
         coder_id = db.get_or_create_coder(
             type="llm",
             name=effective.name,
             provider=effective.provider,
             model=modell.modell_id,
-            params=_coder_params(modell),
+            params=params,
             active=True,
         )
 
@@ -860,6 +955,22 @@ def run_coding(
 
         provider = make_provider(effective, codebuch, env)
         run_id = db.create_run(coder_id=coder_id, prompt_version_id=prompt_version_id)
+
+        # Full-archival audit trail (plan §8.8/§9): one JSONL line per completed
+        # LLM call. One lock per run file because workers append concurrently.
+        log_path: Path | None = None
+        log_lock = threading.Lock()
+        if log_dir is not None:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = log_dir / f"lauf_{run_id}.jsonl"
+
+        def log_call(record: dict) -> None:
+            if log_path is None:
+                return
+            line = json.dumps(record, ensure_ascii=False)
+            with log_lock:
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
 
         stats_lock = threading.Lock()
         stop_event = threading.Event()  # cost limit reached
@@ -884,6 +995,14 @@ def run_coding(
                 with stats_lock:
                     stats["n_provider_fehler"] += 1
                     stats.setdefault("fehler", str(exc))
+                log_call(
+                    {
+                        "segment_id": item.segment_id,
+                        "repeat_index": item.repeat_index,
+                        "zeit": datetime.now(timezone.utc).isoformat(),
+                        "fehler": str(exc),
+                    }
+                )
                 provider_fail_event.set()
                 return
             for var in item.missing_variables:
@@ -904,6 +1023,22 @@ def run_coding(
                     error=res.error,
                     repeat_index=item.repeat_index,
                 )
+            valide = [
+                v
+                for v in item.missing_variables
+                if (r := results_by_var.get(v)) is not None and r.valid
+            ]
+            invalide = [v for v in item.missing_variables if v not in valide]
+            log_call(
+                {
+                    "segment_id": item.segment_id,
+                    "repeat_index": item.repeat_index,
+                    "zeit": datetime.now(timezone.utc).isoformat(),
+                    "raw_response": call_info["raw"],
+                    "valide_variablen": valide,
+                    "invalide_variablen": invalide,
+                }
+            )
             cost = _item_cost(
                 effective, call_info["tokens_prompt"], call_info["tokens_completion"]
             )
@@ -938,7 +1073,7 @@ def run_coding(
                 coders=[(coder_id, effective)],
                 variablen=variablen,
                 wiederholungen=wiederholungen,
-                only_relevant=False,  # relevance filtering is M4; code every segment.
+                only_relevant=config.relevanzfilter.aktiv,  # M4: code only relevant.
                 segment_ids=segment_ids,
             )
             total = sum(len(item.missing_variables) for item in worklist)

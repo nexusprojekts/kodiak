@@ -45,6 +45,12 @@ class KonfigurationsFehler(KodiakError):
     """Raised for invalid or unreadable configuration files (localized message)."""
 
 
+# Reserved coding variable holding human relevance judgments (values "1"/"0").
+# It is excluded from alpha and exports and surfaces only in the reliability
+# report / methods report (plan §8.3). User codebooks may not use this name.
+RELEVANZ_VARIABLE = "_relevanz"
+
+
 # --------------------------------------------------------------------------- #
 # config.yaml models
 # --------------------------------------------------------------------------- #
@@ -89,6 +95,7 @@ class ModellConfig(BaseModel):
     base_url: str | None = None
     key_env: str | None = None
     temperature: float = 0.0
+    seed: int | None = 42  # None disables; passed to providers via drop_params (plan §8.4)
     max_parallel: int = 4
     max_tokens: int | None = None
     preis_prompt_eur_pro_1k: float | None = None
@@ -121,11 +128,27 @@ class PruefungConfig(BaseModel):
     stichprobe_min_n: int = 0  # 0 = inactive; sample size = max(percentage draw, this)
     dissens_faelle_einschliessen: bool = False
     blind: bool = True
+    # M4: validation sample over the segments the relevance filter discarded
+    # (plan §8.3); size = max(percentage draw, absolute minimum).
+    gefiltert_prozent: float = 5.0  # % of discarded segments sampled
+    gefiltert_min_n: int = 30  # minimum discarded-sample size
 
     @model_validator(mode="after")
     def _stichprobe_min_n_min(self) -> "PruefungConfig":
         if self.stichprobe_min_n < 0:
             raise ValueError(t("error.config.stichprobe_min_n"))
+        return self
+
+    @model_validator(mode="after")
+    def _gefiltert_prozent_range(self) -> "PruefungConfig":
+        if not (0 <= self.gefiltert_prozent <= 100):
+            raise ValueError(t("error.config.gefiltert_prozent"))
+        return self
+
+    @model_validator(mode="after")
+    def _gefiltert_min_n_min(self) -> "PruefungConfig":
+        if self.gefiltert_min_n < 0:
+            raise ValueError(t("error.config.gefiltert_min_n"))
         return self
 
 
@@ -186,6 +209,15 @@ class Variable(BaseModel):
     typ: Literal["nominal", "ordinal"]
     beschreibung: str | None = None
     kategorien: list[Kategorie]
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_reserved(cls, v: str) -> str:
+        # Names starting with "_" are reserved for internal coding variables
+        # (e.g. RELEVANZ_VARIABLE); reject them in user codebooks (plan §8.3).
+        if isinstance(v, str) and v.startswith("_"):
+            raise ValueError(t("error.config.variable_name_reserved", name=v))
+        return v
 
     @field_validator("kategorien", mode="before")
     @classmethod

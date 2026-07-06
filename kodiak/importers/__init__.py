@@ -16,6 +16,7 @@ from kodiak.importers.base import (
     register_importer,
 )
 from kodiak.importers import generic_csv  # noqa: F401  (registers "generic_csv")
+from kodiak.importers import bundestag_opendata  # noqa: F401  (registers "bundestag_opendata")
 
 __all__ = [
     "Document",

@@ -94,7 +94,15 @@ def datenquelle_form(
 
     importers = available_importers()
     current = config.import_.importer if config.import_ else None
-    idx = importers.index(current) if current in importers else 0
+    # Default to generic_csv (the CSV onboarding path) when nothing is configured
+    # yet; the registry also holds bundestag_opendata, which alphabetically
+    # precedes generic_csv, so index 0 is not a sensible default.
+    if current in importers:
+        idx = importers.index(current)
+    elif "generic_csv" in importers:
+        idx = importers.index("generic_csv")
+    else:
+        idx = 0
     importer = st.selectbox(
         t("ui.wizard.step2.importer"), importers, index=idx, key=key("importer")
     ) if importers else None
@@ -924,6 +932,7 @@ def pruefung_form(
 ) -> Config | None:
     key = _keyer(key_prefix, "prf")
     p = config.pruefung
+    filter_active = bool(config.relevanzfilter and config.relevanzfilter.aktiv)
 
     stichprobe = float(
         st.number_input(
@@ -938,6 +947,28 @@ def pruefung_form(
             help=t("ui.wizard.step6.min_n_help"), key=key("min_n"),
         )
     )
+
+    # M4: the discarded-segments validation sample (plan §8.3). Only relevant —
+    # and thus only shown — when the relevance filter is active. Values round-trip
+    # unchanged when the filter is off.
+    gefiltert_prozent = float(p.gefiltert_prozent)
+    gefiltert_min_n = int(p.gefiltert_min_n)
+    if filter_active:
+        gefiltert_prozent = float(
+            st.number_input(
+                t("ui.wizard.step6.gefiltert_prozent"), min_value=0.0, max_value=100.0,
+                value=float(p.gefiltert_prozent), step=1.0,
+                help=t("ui.wizard.step6.gefiltert_hilfe"), key=key("gef_prozent"),
+            )
+        )
+        gefiltert_min_n = int(
+            st.number_input(
+                t("ui.wizard.step6.gefiltert_min_n"), min_value=0,
+                value=int(p.gefiltert_min_n), step=1,
+                help=t("ui.wizard.step6.gefiltert_hilfe"), key=key("gef_min_n"),
+            )
+        )
+
     dissens = st.checkbox(
         t("ui.wizard.step6.dissens"), value=p.dissens_faelle_einschliessen, key=key("dissens")
     )
@@ -955,6 +986,8 @@ def pruefung_form(
             stichprobe_min_n=min_n,
             dissens_faelle_einschliessen=dissens,
             blind=blind,
+            gefiltert_prozent=gefiltert_prozent,
+            gefiltert_min_n=gefiltert_min_n,
         )
         codierung = config.codierung.model_copy(update={"wiederholungen": wiederholungen})
         return config.model_copy(update={"pruefung": pruefung, "codierung": codierung})

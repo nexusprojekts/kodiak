@@ -16,6 +16,7 @@ modelle:
     provider: ollama
     modell_id: mistral-small
     temperature: 0.0
+    # seed: 42   # fester Seed für Reproduzierbarkeit (Standard 42; auf null setzen zum Deaktivieren)
   # Zweites Modell ergänzen (z. B. Uni-API), um Alpha zwischen Modellen zu messen:
   # - name: uni-modell
   #   provider: openai_compatible
@@ -31,5 +32,9 @@ pruefung:
   stichprobe_min_n: 5   # gezogen wird das Maximum aus Prozent- und Absolutvorgabe
   dissens_faelle_einschliessen: true
   blind: true
+  # Nur bei aktivem Relevanzfilter: Stichprobe der verworfenen Segmente für die
+  # False-Negative-Schätzung (gezogen wird das Maximum aus Prozent- und Absolutvorgabe):
+  # gefiltert_prozent: 5
+  # gefiltert_min_n: 30
 auswertung:
-  zeiteinheit: keine
+  zeiteinheit: monat   # Zeitaggregation der Codierungen (keine|woche|monat|quartal|jahr); erzeugt zeitreihe.csv

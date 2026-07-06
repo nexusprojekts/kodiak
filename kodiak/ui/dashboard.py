@@ -49,6 +49,10 @@ def render(paths: ProjectPaths) -> None:
 
     _card_import(paths, db, config)
     _card_segment(db, config)
+    # M4: the relevance-filter card sits between segmentation and coding, and
+    # only exists when the filter is active (minimal path keeps five cards).
+    if config.relevanzfilter and config.relevanzfilter.aktiv:
+        _card_filter(paths, db, config, codebuch, codebuch_err)
     _card_code(paths, db, config, codebuch, codebuch_err)
     _card_review(db)
     _card_analyze(paths, db, config, codebuch, codebuch_err)
@@ -125,6 +129,144 @@ def _card_segment(db, config) -> None:
                     m=result.n_documents,
                 )
             )
+
+
+# --------------------------------------------------------------------------- #
+# Card 2b — Relevance filter (M4; only when config.relevanzfilter.aktiv)
+# --------------------------------------------------------------------------- #
+def _card_filter(paths: ProjectPaths, db, config, codebuch, codebuch_err) -> None:
+    with st.container(border=True):
+        st.subheader(t("ui.dashboard.card_filter.title"))
+        st.caption(t("ui.dashboard.card_filter.desc"))
+
+        # The filter's LLM stage needs the codebook context; a broken codebook
+        # blocks it just like the coding card.
+        if codebuch is None:
+            st.error(t("ui.error.codebuch_invalid", message=codebuch_err or ""))
+            return
+
+        counts = db.count_segments_by_relevance()
+        st.caption(
+            t(
+                "ui.dashboard.card_filter.status",
+                relevant=counts["relevant"],
+                irrelevant=counts["irrelevant"],
+                offen=counts["offen"],
+            )
+        )
+        _filter_run_controls(paths, db, config, codebuch)
+
+
+def _filter_run_controls(paths: ProjectPaths, db, config, codebuch) -> None:
+    """Start / poll / render the background relevance-filter run (code-card style).
+
+    Mirrors :func:`_code_run_controls`: a run started here (or found alive from a
+    previous script run) is polled to completion; while it lives a single
+    progress bar is redrawn, then the outcome is shown. Interruption is safe —
+    each verdict is persisted immediately, a rerun resumes.
+    """
+    run_state = st.session_state.get("filter_run")
+
+    if run_state is None:
+        alle = st.checkbox(
+            t("ui.dashboard.card_filter.alle"), key="dash_filter_alle"
+        )
+        # Reuse the coding card's mock LABEL key (no dedicated filter label);
+        # the widget key stays distinct so both checkboxes can coexist.
+        mock = st.checkbox(
+            t("ui.dashboard.card_code.mock_toggle"), key="dash_filter_mock"
+        )
+        if not st.button(t("ui.dashboard.card_filter.start"), key="dash_filter_start"):
+            return
+        run_state = _start_filter_thread(
+            paths, db, config, codebuch, force_mock=mock, alle=alle
+        )
+        st.session_state["filter_run"] = run_state
+
+    # Poll to completion inside this script run. ``join(timeout=...)`` instead
+    # of a fixed ``sleep`` so the loop returns the moment the worker finishes
+    # (a sleep tail would keep the script running under the AppTest timeout
+    # even after the run is done).
+    st.info(t("ui.dashboard.card_filter.running"))
+    thread = run_state["thread"]
+    progress_holder = run_state["progress_holder"]
+    bar = st.progress(0.0)
+    while thread.is_alive():
+        _render_filter_progress(progress_holder, bar)
+        thread.join(timeout=0.5)
+    thread.join()
+    _render_filter_progress(progress_holder, bar)
+
+    st.session_state.pop("filter_run", None)
+    _render_filter_result(run_state)
+
+
+def _start_filter_thread(
+    paths: ProjectPaths, db, config, codebuch, *, force_mock: bool, alle: bool
+) -> dict:
+    """Spawn the filter worker; return the shared {thread, progress, result} bag.
+
+    The worker never touches Streamlit: the progress callback only writes into a
+    plain holder, and the result (or exception) is captured in a holder dict.
+    """
+    progress_holder: dict[str, object] = {}
+    result_holder: dict[str, object] = {}
+
+    def on_progress(snapshot) -> None:  # snapshot: relevance.FilterProgress
+        progress_holder["snapshot"] = snapshot
+
+    def worker() -> None:
+        try:
+            result_holder["result"] = workflow.run_filter(
+                db,
+                config,
+                codebuch,
+                env=os.environ,
+                progress=on_progress,
+                force_mock=force_mock,
+                alle=alle,
+                log_dir=paths.log,
+            )
+        except Exception as exc:  # surfaced to the UI on the main thread
+            result_holder["exception"] = exc
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    return {
+        "thread": thread,
+        "progress_holder": progress_holder,
+        "result_holder": result_holder,
+    }
+
+
+def _render_filter_progress(progress_holder, bar) -> None:
+    """Update the single progress bar from the shared FilterProgress snapshot."""
+    snapshot = progress_holder.get("snapshot")
+    if snapshot is None:
+        return
+    total = snapshot.total or 0
+    fraction = snapshot.done / total if total else 0.0
+    fraction = min(max(fraction, 0.0), 1.0)
+    bar.progress(fraction, text=t("ui.dashboard.card_filter.running"))
+
+
+def _render_filter_result(run_state) -> None:
+    """Render the finished filter run: exception or the discarded/kept summary."""
+    holder = run_state["result_holder"]
+    exc = holder.get("exception")
+    if exc is not None:
+        st.error(str(exc))
+        return
+    result = holder.get("result")
+    if result is None:
+        return
+    st.success(
+        t(
+            "ui.dashboard.card_filter.done",
+            n_relevant=result.n_relevant,
+            n_irrelevant=result.n_irrelevant,
+        )
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -289,6 +431,7 @@ def _start_code_thread(
                 env=os.environ,
                 progress=on_progress,
                 force_mock=force_mock,
+                log_dir=paths.log,
             )
         except Exception as exc:  # surfaced to the UI on the main thread
             result_holder["exception"] = exc

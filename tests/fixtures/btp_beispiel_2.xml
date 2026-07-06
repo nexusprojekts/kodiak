@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<dbtplenarprotokoll wahlperiode="20" sitzung-nr="101" sitzung-datum="20.06.2024">
+  <vorspann>
+    <kopfdaten>
+      <plenarprotokoll-nummer>Plenarprotokoll<wahlperiode>20</wahlperiode>/<sitzungsnr>101</sitzungsnr></plenarprotokoll-nummer>
+      <herausgeber>Deutscher Bundestag</herausgeber>
+      <berichtart>Stenografischer Bericht (frei erfunden)</berichtart>
+      <sitzungstitel><sitzungsnr>101</sitzungsnr>. Sitzung</sitzungstitel>
+      <veranstaltungsdaten>
+        <ort>Musterstadt</ort>
+        <datum date="20.06.2024">Donnerstag, den 20. Juni 2024</datum>
+      </veranstaltungsdaten>
+    </kopfdaten>
+  </vorspann>
+  <sitzungsverlauf>
+    <sitzungsbeginn sitzung-start-uhrzeit="09:00">
+      <name>Präsidentin Petra Platzhalter:</name>
+      <p klasse="J_1">Die Sitzung ist eröffnet. Auch dieser Text ist frei erfunden.</p>
+    </sitzungsbeginn>
+    <tagesordnungspunkt top-id="Tagesordnungspunkt 1">
+      <rede id="ID2010100100">
+        <p klasse="redner"><a id="r1"/><redner id="99000005"><name><vorname>Dana</vorname><nachname>Demo</nachname><fraktion>Fraktion A</fraktion></name></redner>Dana Demo (Fraktion A):</p>
+        <p klasse="J_1">Guten Morgen, hier folgt ein erfundener Redebeitrag aus der zweiten Sitzung.</p>
+        <p klasse="J">Der Beitrag behandelt ein weiteres rein fiktives Beispielthema.</p>
+      </rede>
+      <rede id="ID2010100200">
+        <p klasse="redner"><a id="r2"/><redner id="99000006"><name><vorname>Eike</vorname><nachname>Exempel</nachname><fraktion>Fraktion B</fraktion></name></redner>Eike Exempel (Fraktion B):</p>
+        <p klasse="J_1">Ich erwidere mit einer ebenfalls frei erfundenen Gegenrede.</p>
+      </rede>
+    </tagesordnungspunkt>
+    <sitzungsende sitzung-ende-uhrzeit="11:00">Schluss der Sitzung: 11:00 Uhr.</sitzungsende>
+  </sitzungsverlauf>
+</dbtplenarprotokoll>

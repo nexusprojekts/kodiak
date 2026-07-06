@@ -112,6 +112,10 @@ def test_step2_csv_mapping_and_test_import(tmp_path, monkeypatch):
     at = AppTest.from_function(driver, default_timeout=15).run()
     assert not at.exception
 
+    # No importer configured yet → the selectbox defaults to generic_csv (even
+    # though bundestag_opendata alphabetically precedes it in the registry).
+    assert at.selectbox(key="wiz_ds__importer").value == "generic_csv"
+
     # Column selectboxes are populated from the CSV header.
     id_opts = at.selectbox(key="wiz_ds__col_id").options
     text_opts = at.selectbox(key="wiz_ds__col_text").options
@@ -212,6 +216,62 @@ def test_step6_min_n_input_persists(tmp_path, monkeypatch):
 
     reloaded = cfgmod.load_config(paths.config_yaml)
     assert reloaded.pruefung.stichprobe_min_n == 12
+
+
+def test_step6_gefiltert_fields_hidden_when_filter_inactive(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = _make_project()  # relevance filter off by default
+    state.ui_state_save(paths, wizard_step=6)
+
+    def driver():
+        import streamlit as st
+        from kodiak.ui import state, wizard
+
+        st.session_state["projekt"] = "proj"
+        wizard.render(state.get_paths())
+
+    at = AppTest.from_function(driver, default_timeout=15).run()
+    assert not at.exception
+
+    keys = [w.key for w in at.number_input]
+    assert "wiz_prf__gef_prozent" not in keys
+    assert "wiz_prf__gef_min_n" not in keys
+
+
+def test_step6_gefiltert_fields_visible_and_persist_when_filter_active(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = _make_project(
+        relevanzfilter=cfgmod.RelevanzfilterConfig(
+            aktiv=True, methode="schlagwoerter", schlagwoerter=["a"]
+        )
+    )
+    state.ui_state_save(paths, wizard_step=6)
+
+    def driver():
+        import streamlit as st
+        from kodiak.ui import state, wizard
+
+        st.session_state["projekt"] = "proj"
+        wizard.render(state.get_paths())
+
+    at = AppTest.from_function(driver, default_timeout=15).run()
+    assert not at.exception
+
+    # Both discarded-sample inputs render with the §9 labels.
+    prozent = at.number_input(key="wiz_prf__gef_prozent")
+    min_n = at.number_input(key="wiz_prf__gef_min_n")
+    assert prozent.label == t("ui.wizard.step6.gefiltert_prozent")
+    assert min_n.label == t("ui.wizard.step6.gefiltert_min_n")
+
+    # Change both, save, and confirm the round-trip into config.yaml.
+    prozent.set_value(12.0).run()
+    at.number_input(key="wiz_prf__gef_min_n").set_value(7).run()
+    at.button(key="wiz_prf__submit").click().run()
+    assert not at.exception
+
+    reloaded = cfgmod.load_config(paths.config_yaml)
+    assert reloaded.pruefung.gefiltert_prozent == 12.0
+    assert reloaded.pruefung.gefiltert_min_n == 7
 
 
 # --------------------------------------------------------------------------- #

@@ -14,7 +14,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -101,6 +101,53 @@ def _coder_typ(typ: str) -> str:
     return t("report.typ.human") if typ == "human" else t("report.typ.llm")
 
 
+def _fn_params(fn: Mapping) -> dict[str, str]:
+    """Preformat a false-negative estimate dict for ``report.fn_schaetzung``.
+
+    ``fn`` carries the raw floats/ints produced by ``workflow.run_analyze``
+    (``fn_quote``, ``ci_low``/``ci_high``, ``n_*`` counts); the quote becomes a
+    one-decimal percentage and the CI bounds three-decimal strings (§0), every
+    other value a plain string, so the caller passes finished strings into
+    ``t(...)``.
+    """
+    return {
+        "quote": f"{float(fn['fn_quote']) * 100:.1f} %",
+        "n_relevant": str(fn["n_relevant_laut_mensch"]),
+        "n_bewertet": str(fn["n_bewertet"]),
+        "ci_low": f"{float(fn['ci_low']):.3f}",
+        "ci_high": f"{float(fn['ci_high']):.3f}",
+        "n_codierer": str(fn["n_codierer"]),
+        "n_stichprobe": str(fn["n_stichprobe"]),
+        "n_verworfen": str(fn["n_verworfen"]),
+    }
+
+
+def _parse_params(raw: str | None) -> dict[str, Any]:
+    """Parse a ``coders.params_json`` column into a dict (empty/None-safe)."""
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _compact_params(params: Mapping[str, Any]) -> str:
+    """Render selected coder parameters as a compact ``key=value`` string.
+
+    Shows temperature, seed and the Ollama digest/quantization (when present and
+    non-null) — the reproducibility-relevant fields (plan §8.4). ``–`` when none
+    apply.
+    """
+    parts: list[str] = []
+    for key in ("temperature", "seed", "max_tokens", "ollama_digest",
+                "ollama_quantisierung"):
+        if params.get(key) is not None:
+            parts.append(f"{key}={params[key]}")
+    return ", ".join(parts) if parts else "–"
+
+
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="minutes")
 
@@ -121,10 +168,10 @@ def _parse_quotes(raw: str | None) -> list[str]:
 # --------------------------------------------------------------------------- #
 # Jinja environment
 # --------------------------------------------------------------------------- #
-def _env() -> Environment:
+def _env(*, autoescape: bool = True) -> Environment:
     return Environment(
         loader=FileSystemLoader(str(_TEMPLATES_DIR)),
-        autoescape=True,
+        autoescape=autoescape,
         trim_blocks=True,
         lstrip_blocks=True,
     )
@@ -447,9 +494,17 @@ def render_reliability_report(
     prompt_version_hash: str,
     warnings: list[str],
     fn_hint: bool,
+    fn_schaetzung: Mapping | None = None,
     out_path: Path,
 ) -> Path:
-    """Render the static reliability report to ``out_path``; return the path."""
+    """Render the static reliability report to ``out_path``; return the path.
+
+    When ``fn_schaetzung`` (the false-negative estimate over the ``gefiltert``
+    stratum) is present, a neutral information box (``report.fn_titel`` /
+    ``report.fn_schaetzung``) is rendered instead of the red ``report.fn_hinweis``
+    hint; the red hint remains only for ``fn_hint and not fn_schaetzung`` (M4
+    contract §1.9, AC #12).
+    """
     stats_view = []
     for row in coder_stats:
         n_valid = int(row["n_valid"] or 0)
@@ -477,6 +532,7 @@ def render_reliability_report(
         n_segments=n_segments,
         warnings=warnings,
         fn_hint=fn_hint,
+        fn_schaetzung=_fn_params(fn_schaetzung) if fn_schaetzung else None,
         blocks=_block_views(blocks),
         confusion=_confusion_views(codebuch, confusion),
         coder_stats=stats_view,
@@ -484,4 +540,273 @@ def render_reliability_report(
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html, encoding="utf-8")
+    return out_path
+
+
+# --------------------------------------------------------------------------- #
+# Methods report (Markdown)
+# --------------------------------------------------------------------------- #
+# Reliability blocks are listed in this fixed order; the human×LLM block is the
+# primary reportable figure (rel_hinweis), hence first. Missing keys are skipped.
+_REL_BLOCK_ORDER = ("reportable_human_vs_llm", "reportable_llm", "diagnostic_llm")
+
+
+def _methods_rel_blocks(summary: Mapping) -> list[dict[str, Any]]:
+    """Localized reliability-block views for the methods report.
+
+    Reads the ``reliabilitaet.json`` blocks (``analyze_summary``) and produces one
+    view per present block with a localized label, the raw schema-vocabulary
+    descriptors (scope/coder_group/segment_set stay German — M4 §0) and a
+    per-variable row (alpha 3 decimals, CI, % agreement).
+    """
+    blocks: list[dict[str, Any]] = []
+    for key in _REL_BLOCK_ORDER:
+        block = summary.get(key)
+        if not block:
+            continue
+        seg = block.get("segment_set")
+        if key == "reportable_human_vs_llm":
+            label = t("cli.analyze.title_reportable_human")
+            primary = True
+        elif key == "diagnostic_llm":
+            label = t("cli.analyze.title_diagnostic")
+            primary = False
+        else:  # reportable_llm — reconstruct the LLM label from the segment set
+            llm_label = (
+                t("cli.analyze.title_random_sample")
+                if seg == "zufallsstichprobe"
+                else t("cli.analyze.title_full_corpus")
+            )
+            label = t("cli.analyze.title_reportable_llm", llm_label=llm_label)
+            primary = False
+        variables = [
+            {
+                "name": name,
+                "alpha": _fmt(v.get("alpha"), 3),
+                "ci": _ci(v.get("ci_low"), v.get("ci_high")),
+                "prozent": _fmt(v.get("percent_agreement"), 3),
+            }
+            for name, v in block.get("variablen", {}).items()
+        ]
+        blocks.append(
+            {
+                "label": label,
+                "primary": primary,
+                "scope": block.get("scope"),
+                "coder_group": block.get("coder_group"),
+                "segment_set": seg,
+                "n_segmente": block.get("n_segmente"),
+                "variables": variables,
+            }
+        )
+    return blocks
+
+
+def _pct(n: int, base: int) -> str:
+    """Format ``n / base`` as a one-decimal percentage (0.0 % when base is 0)."""
+    return f"{(n / base * 100) if base else 0.0:.1f} %"
+
+
+def _methods_context(
+    db: "Database",
+    config: "Config",
+    *,
+    prompt_version_id: int,
+    analyze_summary: Mapping,
+    sample_info: Mapping | None,
+    fn_schaetzung: Mapping | None,
+    zeitreihe_pfad: Path | None,
+) -> dict[str, Any]:
+    """Assemble the (fully preformatted) Jinja context for the methods report."""
+    counts = db.count_segments_by_relevance()
+    filter_aktiv = config.relevanzfilter.aktiv
+    n_total = db.count_segments()
+
+    # --- data source & corpus -------------------------------------------- #
+    imp = config.import_
+    importer = imp.importer if imp is not None else "–"
+    params = imp.params if imp is not None else {}
+    params_str = (
+        ", ".join(f"{k}={v}" for k, v in params.items()) if params else None
+    )
+    von, bis = db.document_created_span()
+
+    # --- relevance filter ------------------------------------------------- #
+    filter_ctx: dict[str, Any] | None = None
+    if filter_aktiv:
+        rf = config.relevanzfilter
+        schlagwoerter = (
+            ", ".join(rf.schlagwoerter)
+            if rf.methode in ("schlagwoerter", "beides") and rf.schlagwoerter
+            else None
+        )
+        filter_ctx = {
+            "methode": rf.methode or "–",
+            "n_relevant": counts["relevant"],
+            "n_irrelevant": counts["irrelevant"],
+            "n_gesamt": n_total,
+            "quote": _pct(counts["relevant"], n_total),
+            "schlagwoerter": schlagwoerter,
+            "modell": rf.modell if rf.methode in ("llm", "beides") else None,
+        }
+
+    # --- coders (models) + runs ------------------------------------------ #
+    runs_by_coder: dict[int, list] = {}
+    for r in db.list_runs():  # newest first; reversed below for chronology
+        runs_by_coder.setdefault(int(r["coder_id"]), []).append(r)
+    coders: list[dict[str, Any]] = []
+    ollama_coders: list[dict[str, str]] = []
+    for c in db.list_coders(type="llm"):
+        p = _parse_params(c["params_json"])
+        run_cells = [
+            f"{r['started_at'] or '–'} – {r['finished_at'] or '–'} "
+            f"({r['status'] or '–'})"
+            for r in reversed(runs_by_coder.get(int(c["id"]), []))
+        ]
+        coders.append(
+            {
+                "name": c["name"],
+                "provider": c["provider"] or "–",
+                "model": c["model"] or "–",
+                "params": _compact_params(p),
+                "runs": "; ".join(run_cells) if run_cells else "–",
+            }
+        )
+        if (c["provider"] or "") == "ollama":
+            ollama_coders.append(
+                {
+                    "name": c["name"],
+                    "digest": p.get("ollama_digest") or "–",
+                    "quant": p.get("ollama_quantisierung") or "–",
+                }
+            )
+
+    # --- prompt versions -------------------------------------------------- #
+    prompt_versions = [
+        {
+            "hash12": (pv["hash"] or "")[:12],
+            "created_at": pv["created_at"] or "–",
+            "n_codings": int(pv["n_codings"] or 0),
+            "aktiv": int(pv["id"]) == int(prompt_version_id),
+        }
+        for pv in db.list_prompt_versions()
+    ]
+
+    # --- manual review sample -------------------------------------------- #
+    sample_ctx: dict[str, Any] | None = None
+    if sample_info is not None:
+        n_zufall = int(sample_info.get("n_zufall", 0))
+        n_gefiltert = int(sample_info.get("n_gefiltert", 0))
+        coded_pop = counts["relevant"] if filter_aktiv else n_total
+        sample_ctx = {
+            "n_zufall": n_zufall,
+            "p_zufall": _pct(n_zufall, coded_pop),
+            "prozent": f"{config.pruefung.stichprobe_prozent:.1f}",
+            "min_n": config.pruefung.stichprobe_min_n,
+            "n_dissens": int(sample_info.get("n_dissens", 0)),
+            "n_gefiltert": n_gefiltert,
+            "p_gefiltert": (
+                _pct(n_gefiltert, counts["irrelevant"]) if n_gefiltert > 0 else None
+            ),
+        }
+
+    # --- invalid-answer rates -------------------------------------------- #
+    coder_stats: list[dict[str, Any]] = []
+    for row in db.coding_stats_by_coder(prompt_version_id=prompt_version_id):
+        n_valid = int(row["n_valid"] or 0)
+        n_invalid = int(row["n_invalid"] or 0)
+        total = n_valid + n_invalid
+        coder_stats.append(
+            {
+                "name": row["name"],
+                "typ": _coder_typ(row["type"]),
+                "n_valid": n_valid,
+                "n_invalid": n_invalid,
+                "quote": _pct1((n_invalid / total) if total else None),
+            }
+        )
+
+    # --- data protection: every configured provider ---------------------- #
+    provider_liste = (
+        "; ".join(
+            f"{m.name} ({m.provider}, {m.base_url if m.base_url else 'lokal'})"
+            for m in config.modelle
+        )
+        or "–"
+    )
+
+    return {
+        "t": t,
+        "get_language": get_language,
+        "datum": date.today().isoformat(),
+        # data source & corpus
+        "importer": importer,
+        "params": params_str,
+        "von": von or "–",
+        "bis": bis or "–",
+        "n_dokumente": db.count_documents(),
+        "n_segmente": n_total,
+        "strategie": config.segmentierung.strategie,
+        # relevance filter
+        "filter_aktiv": filter_aktiv,
+        "filter": filter_ctx,
+        "fn_schaetzung": _fn_params(fn_schaetzung) if fn_schaetzung else None,
+        "fn_hint": filter_aktiv and fn_schaetzung is None,
+        # coders / prompts
+        "coders": coders,
+        "prompt_versions": prompt_versions,
+        "ollama_coders": ollama_coders,
+        # coding procedure
+        "k": config.codierung.wiederholungen,
+        # review sample
+        "sample": sample_ctx,
+        # reliability
+        "rel_blocks": _methods_rel_blocks(analyze_summary),
+        # invalid rates
+        "coder_stats": coder_stats,
+        # time aggregation
+        "zeitreihe_aktiv": zeitreihe_pfad is not None,
+        "zeiteinheit": config.auswertung.zeiteinheit,
+        "reihen": ", ".join(r.name for r in config.auswertung.externe_reihen) or "–",
+        # data protection
+        "provider_liste": provider_liste,
+    }
+
+
+def render_methods_report(
+    db: "Database",
+    config: "Config",
+    codebuch: "Codebuch",
+    *,
+    prompt_version_id: int,
+    analyze_summary: Mapping,
+    sample_info: Mapping | None,
+    fn_schaetzung: Mapping | None,
+    zeitreihe_pfad: Path | None,
+    out_dir: Path,
+) -> Path:
+    """Render the extended methods report to ``out_dir/methodenbericht.md``.
+
+    The report documents the whole pipeline (data source, relevance filter incl.
+    false-negative estimate, coders/prompt versions, coding procedure, review
+    sample, reliability with the mandatory human×LLM framing, invalid rates,
+    time aggregation, data protection, reproducibility, limitations) in
+    ``config.sprache`` (the caller sets the language; §9 keys via ``t``). Every
+    figure is preformatted in Python (§0). Returns the written path.
+    """
+    context = _methods_context(
+        db,
+        config,
+        prompt_version_id=prompt_version_id,
+        analyze_summary=analyze_summary,
+        sample_info=sample_info,
+        fn_schaetzung=fn_schaetzung,
+        zeitreihe_pfad=zeitreihe_pfad,
+    )
+    # autoescape off: this is Markdown, not HTML — no entity-escaping of text.
+    md = _env(autoescape=False).get_template("methodenbericht.md.j2").render(**context)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "methodenbericht.md"
+    out_path.write_text(md, encoding="utf-8")
     return out_path

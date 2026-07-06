@@ -16,7 +16,19 @@ from pathlib import Path
 import pytest
 
 from kodiak import i18n
-from kodiak.config import Codebuch, Config, Kategorie, ProjektConfig, Variable
+from kodiak.config import (
+    AuswertungConfig,
+    Codebuch,
+    Config,
+    ExterneReiheConfig,
+    ImportConfig,
+    Kategorie,
+    ModellConfig,
+    ProjektConfig,
+    PruefungConfig,
+    RelevanzfilterConfig,
+    Variable,
+)
 from kodiak.db import Database
 from kodiak.reliability import (
     AlphaResult,
@@ -28,6 +40,7 @@ from kodiak.reports import (
     ReliabilityBlock,
     render_all_document_reports,
     render_document_report,
+    render_methods_report,
     render_reliability_report,
     slugify,
 )
@@ -173,7 +186,23 @@ def _confusion() -> ConfusionResult:
     )
 
 
-def _reliability_html(tmp_path, *, confusion=True, fn_hint=False, sprache="en") -> str:
+# A representative false-negative estimate dict (raw floats/ints as produced by
+# workflow.run_analyze); the report formats it (quote -> "10.0 %", CI -> 3 dec).
+FN_SAMPLE = {
+    "n_verworfen": 100,
+    "n_stichprobe": 30,
+    "n_bewertet": 30,
+    "n_relevant_laut_mensch": 3,
+    "fn_quote": 0.1,
+    "ci_low": 0.034,
+    "ci_high": 0.257,
+    "n_codierer": 2,
+}
+
+
+def _reliability_html(
+    tmp_path, *, confusion=True, fn_hint=False, fn_schaetzung=None, sprache="en"
+) -> str:
     i18n.set_language(sprache)
     blocks = [
         ReliabilityBlock(
@@ -198,6 +227,7 @@ def _reliability_html(tmp_path, *, confusion=True, fn_hint=False, sprache="en") 
         prompt_version_hash="abcdef0123456789",
         warnings=["a warning line"],
         fn_hint=fn_hint,
+        fn_schaetzung=fn_schaetzung,
         out_path=out,
     )
     return out.read_text(encoding="utf-8")
@@ -367,6 +397,26 @@ def test_reliability_fn_hint_toggle(tmp_path):
     assert "false-negative estimate" not in without
 
 
+def test_reliability_fn_schaetzung_replaces_red_hint(tmp_path):
+    # Estimate present -> neutral validation box with numbers, no red hint box
+    # (even though fn_hint is also True). AC #12.
+    html = _reliability_html(tmp_path, fn_hint=True, fn_schaetzung=FN_SAMPLE)
+    assert i18n.t("report.fn_titel") in html          # "Relevance-filter validation"
+    assert "10.0 %" in html                            # 0.1 quote -> percentage
+    assert "0.034" in html and "0.257" in html         # Wilson CI bounds, 3 decimals
+    # The red hint's distinctive wording must be gone.
+    assert "unmonitored blind spot" not in html
+    assert '<div class="box info">' in html
+
+
+def test_reliability_red_hint_without_estimate(tmp_path):
+    # Only fn_hint (no estimate) -> the red hint box, not the validation box.
+    html = _reliability_html(tmp_path, fn_hint=True, fn_schaetzung=None)
+    assert "unmonitored blind spot" in html            # report.fn_hinweis (EN)
+    assert '<div class="box hint">' in html
+    assert i18n.t("report.fn_titel") not in html
+
+
 def test_reliability_coder_stats_invalid_share(tmp_path):
     html = _reliability_html(tmp_path)
     assert i18n.t("report.invalid_titel") in html
@@ -411,6 +461,319 @@ def test_document_language_de(tmp_path):
     html = path.read_text(encoding="utf-8")
     assert i18n.t("report.codierungen_titel") in html  # "Codierungen pro Segment"
     assert "anna (Mensch)" in html                     # DE human type label
+
+
+# --------------------------------------------------------------------------- #
+# Methods report (Markdown)
+# --------------------------------------------------------------------------- #
+# A false-negative estimate over an 8-segment discarded sample: 1/8 judged
+# relevant -> 12.5 %, with a hand-picked Wilson-style CI.
+FN_METHODS = {
+    "n_verworfen": 8,
+    "n_stichprobe": 8,
+    "n_bewertet": 8,
+    "n_relevant_laut_mensch": 1,
+    "fn_quote": 0.125,
+    "ci_low": 0.022,
+    "ci_high": 0.473,
+    "n_codierer": 2,
+}
+
+# Random sample 3 of 12 relevant (coded population) -> 25.0 %; all 8 discarded
+# segments judged -> 100.0 %.
+SAMPLE_METHODS = {"n_zufall": 3, "n_dissens": 2, "n_gefiltert": 8}
+
+
+def _methods_summary(pv_id: int) -> dict:
+    """A reliabilitaet.json-shaped dict with all three blocks (human primary)."""
+
+    def _block(scope, group, seg, n, alpha, ci_low, ci_high, pa):
+        return {
+            "scope": scope,
+            "coder_group": group,
+            "segment_set": seg,
+            "n_segmente": n,
+            "coder_names": {"1": "modell-alpha", "2": "modell-beta"},
+            "variablen": {
+                "haltung": {
+                    "messniveau": "ordinal",
+                    "alpha": alpha,
+                    "n_units": n,
+                    "n_coders": 2,
+                    "percent_agreement": pa,
+                    "ci_low": ci_low,
+                    "ci_high": ci_high,
+                }
+            },
+        }
+
+    return {
+        "prompt_version_id": pv_id,
+        "reportable_llm": _block(
+            "reportable", "llm", "zufallsstichprobe", 3, 0.75, 0.6, 0.9, 0.9
+        ),
+        "diagnostic_llm": {
+            "scope": "diagnostic",
+            "coder_group": "llm",
+            "segment_set": "zufall_und_dissens",
+            "n_segmente": 5,
+            "coder_names": {},
+            # undefined alpha -> "–" in the table
+            "variablen": {
+                "haltung": {
+                    "messniveau": "ordinal",
+                    "alpha": None,
+                    "n_units": 0,
+                    "n_coders": 1,
+                    "percent_agreement": None,
+                    "ci_low": None,
+                    "ci_high": None,
+                }
+            },
+        },
+        "reportable_human_vs_llm": _block(
+            "reportable", "human_vs_llm", "zufallsstichprobe", 3, 0.66, 0.5, 0.8, 0.85
+        ),
+        "filter_validierung": {"aktiv": True, "schaetzung": dict(FN_METHODS)},
+    }
+
+
+def _methods_project(tmp_path: Path):
+    """Real DB (1 doc, 20 segments: 12 relevant / 8 discarded), 2 prompt versions,
+    an Ollama LLM coder (seed + digest in params) with a finished run and codings."""
+    db = Database(tmp_path / "projekt.db")
+    db.init_schema()
+    pv1 = db.get_or_create_prompt_version(
+        hash="aaaabbbbcccc1111", template_text="T1", codebook_yaml="Y"
+    )
+    pv2 = db.get_or_create_prompt_version(
+        hash="ddddeeeeffff2222", template_text="T2", codebook_yaml="Y"
+    )
+    llm = db.get_or_create_coder(
+        type="llm",
+        name="modell-alpha",
+        provider="ollama",
+        model="llama3",
+        params={
+            "temperature": 0.0,
+            "seed": 42,
+            "ollama_digest": "sha256:deadbeef01",
+            "ollama_quantisierung": "Q4_K_M",
+        },
+    )
+    db.get_or_create_coder(type="human", name="anna")
+    run = db.create_run(coder_id=llm, prompt_version_id=pv2)
+    db.finish_run(run, status="fertig", stats={})
+
+    doc = db.insert_document(
+        source_id="d1", title="T", date="2021-01-01", text="x" * 400, meta={}
+    )
+    segs = db.insert_segments(
+        doc,
+        [Segment(position=i, char_start=i, char_end=i + 1, text="x") for i in range(20)],
+    )
+    for i, sid in enumerate(segs):
+        db.set_relevance(segment_id=sid, relevant=(i < 12), source="schlagwort")
+    # One coding under pv2 so coding_stats_by_coder returns the LLM coder.
+    db.insert_coding(
+        segment_id=segs[0], coder_id=llm, run_id=run, prompt_version_id=pv2,
+        variable="haltung", value="2", quotes=[], rationale=None,
+        raw_response="{}", valid=True, error=None,
+    )
+    return db, pv2
+
+
+def _methods_config(sprache: str = "en", *, filter_aktiv: bool = True) -> Config:
+    return Config(
+        sprache=sprache,
+        projekt=ProjektConfig(name="TestProjekt"),
+        **{
+            "import": ImportConfig(
+                importer="bundestag_opendata",
+                params={"wahlperioden": [20, 21], "fraktion": "Fraktion A"},
+            )
+        },
+        modelle=[
+            ModellConfig(
+                name="modell-alpha",
+                provider="ollama",
+                modell_id="llama3",
+                base_url="http://localhost:11434/v1",
+                seed=42,
+            )
+        ],
+        relevanzfilter=RelevanzfilterConfig(
+            aktiv=filter_aktiv,
+            methode="beides",
+            schlagwoerter=["klima", "energie"],
+            modell="modell-alpha",
+        ),
+        pruefung=PruefungConfig(
+            stichprobe_prozent=10.0, stichprobe_min_n=5, gefiltert_min_n=8
+        ),
+        auswertung=AuswertungConfig(
+            zeiteinheit="monat",
+            externe_reihen=[ExterneReiheConfig(datei="ext.csv", name="Umfragewerte")],
+        ),
+    )
+
+
+def test_methods_report_en_full(tmp_path):
+    db, pv = _methods_project(tmp_path)
+    i18n.set_language("en")
+    path = render_methods_report(
+        db,
+        _methods_config("en"),
+        _codebuch(),
+        prompt_version_id=pv,
+        analyze_summary=_methods_summary(pv),
+        sample_info=SAMPLE_METHODS,
+        fn_schaetzung=dict(FN_METHODS),
+        zeitreihe_pfad=tmp_path / "zeitreihe.csv",
+        out_dir=tmp_path,
+    )
+    db.close()
+    assert path == tmp_path / "methodenbericht.md"
+    md = path.read_text(encoding="utf-8")
+
+    # Title + every section heading present (via the §9 keys).
+    for key in (
+        "report.methode.titel",
+        "report.methode.h_daten",
+        "report.methode.h_filter",
+        "report.methode.h_modelle",
+        "report.methode.h_prompts",
+        "report.methode.h_codierung",
+        "report.methode.h_stichprobe",
+        "report.methode.h_reliabilitaet",
+        "report.methode.h_invalid",
+        "report.methode.h_zeitreihe",
+        "report.methode.h_datenschutz",
+        "report.methode.h_repro",
+        "report.methode.h_limitationen",
+    ):
+        assert i18n.t(key) in md
+
+    # Reproducibility: the seed value and the Ollama digest surface.
+    assert "seed=42" in md
+    assert "sha256:deadbeef01" in md
+    assert "Q4_K_M" in md
+
+    # False-negative figures (formatted).
+    assert "12.5 %" in md            # 0.125 quote
+    assert "0.022" in md and "0.473" in md  # CI bounds
+    assert i18n.t("report.fn_titel") in md
+
+    # Prompt versions: short (12-char) hashes + the active marker.
+    assert "ddddeeeeffff" in md
+    assert "aaaabbbbcccc" in md
+    assert i18n.t("report.methode.prompt_aktiv") in md
+
+    # Sampling probabilities.
+    assert "25.0 %" in md            # 3 of 12 relevant
+    assert "100.0 %" in md           # 8 of 8 discarded
+
+    # The mandatory reliability framing paragraph.
+    assert i18n.t("report.methode.rel_hinweis") in md
+
+    # All five limitation bullets.
+    for i in range(1, 6):
+        assert i18n.t(f"report.methode.lim_{i}") in md
+
+    # Data-protection provider list entry.
+    assert "modell-alpha (ollama, http://localhost:11434/v1)" in md
+
+    # Active filter block content: keywords + confirmation model.
+    assert "klima, energie" in md
+    assert i18n.t("report.methode.filter_inaktiv") not in md
+
+
+def test_methods_report_de(tmp_path):
+    db, pv = _methods_project(tmp_path)
+    i18n.set_language("de")
+    path = render_methods_report(
+        db,
+        _methods_config("de"),
+        _codebuch(),
+        prompt_version_id=pv,
+        analyze_summary=_methods_summary(pv),
+        sample_info=SAMPLE_METHODS,
+        fn_schaetzung=dict(FN_METHODS),
+        zeitreihe_pfad=tmp_path / "zeitreihe.csv",
+        out_dir=tmp_path,
+    )
+    db.close()
+    md = path.read_text(encoding="utf-8")
+    assert "# Methodenbericht" in md
+    assert "Methods report" not in md
+    assert i18n.t("report.methode.rel_hinweis") in md   # DE framing text
+    assert "Mensch×LLM" in md
+    # Numbers are language-independent.
+    assert "seed=42" in md and "sha256:deadbeef01" in md
+    assert "12.5 %" in md
+    assert i18n.t("report.methode.prompt_aktiv") in md  # "aktiv"
+
+
+def test_methods_report_sample_fehlt(tmp_path):
+    db, pv = _methods_project(tmp_path)
+    i18n.set_language("en")
+    path = render_methods_report(
+        db,
+        _methods_config("en"),
+        _codebuch(),
+        prompt_version_id=pv,
+        analyze_summary=_methods_summary(pv),
+        sample_info=None,
+        fn_schaetzung=dict(FN_METHODS),
+        zeitreihe_pfad=tmp_path / "zeitreihe.csv",
+        out_dir=tmp_path,
+    )
+    db.close()
+    md = path.read_text(encoding="utf-8")
+    assert i18n.t("report.methode.stichprobe_fehlt") in md
+    # The design line's leading phrase must be absent.
+    assert "Stratified random sample" not in md
+
+
+def test_methods_report_filter_inactive_no_fn_box(tmp_path):
+    db, pv = _methods_project(tmp_path)
+    i18n.set_language("en")
+    path = render_methods_report(
+        db,
+        _methods_config("en", filter_aktiv=False),
+        _codebuch(),
+        prompt_version_id=pv,
+        analyze_summary=_methods_summary(pv),
+        sample_info=SAMPLE_METHODS,
+        fn_schaetzung=None,
+        zeitreihe_pfad=None,
+        out_dir=tmp_path,
+    )
+    db.close()
+    md = path.read_text(encoding="utf-8")
+    assert i18n.t("report.methode.filter_inaktiv") in md
+    # No false-negative box of either kind when the filter is off.
+    assert i18n.t("report.fn_titel") not in md
+    assert "unmonitored blind spot" not in md  # report.fn_hinweis
+
+
+def test_methods_report_no_timeseries(tmp_path):
+    db, pv = _methods_project(tmp_path)
+    i18n.set_language("en")
+    path = render_methods_report(
+        db,
+        _methods_config("en"),
+        _codebuch(),
+        prompt_version_id=pv,
+        analyze_summary=_methods_summary(pv),
+        sample_info=SAMPLE_METHODS,
+        fn_schaetzung=dict(FN_METHODS),
+        zeitreihe_pfad=None,
+        out_dir=tmp_path,
+    )
+    db.close()
+    md = path.read_text(encoding="utf-8")
+    assert i18n.t("report.methode.zeitreihe_keine") in md
 
 
 # --------------------------------------------------------------------------- #

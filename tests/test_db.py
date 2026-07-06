@@ -782,3 +782,129 @@ def test_codings_for_document_join_columns_and_order(db):
     assert anna_row["coder_type"] == "human"
     assert anna_row["segment_text"] == "abc"
     assert anna_row["char_start"] == 0 and anna_row["char_end"] == 3
+
+
+# ---------------------------------------------------- M4 relevance helpers ----
+def _three_segments(db):
+    doc = db.insert_document(source_id="d", title="T", date="2024-01-01", text="abcdef", meta={})
+    return db.insert_segments(
+        doc, [_seg(0, 0, 2, "ab"), _seg(1, 2, 4, "cd"), _seg(2, 4, 6, "ef")]
+    )
+
+
+def test_set_and_reset_relevance_roundtrip(db):
+    s1, s2, s3 = _three_segments(db)
+    db.set_relevance(segment_id=s1, relevant=True, source="schlagwort")
+    db.set_relevance(segment_id=s2, relevant=False, source="llm")
+    r1, r2, r3 = db.get_segment(s1), db.get_segment(s2), db.get_segment(s3)
+    assert r1["relevant"] == 1 and r1["relevance_source"] == "schlagwort"
+    assert r2["relevant"] == 0 and r2["relevance_source"] == "llm"
+    assert r3["relevant"] is None and r3["relevance_source"] is None
+
+    # reset clears all rows and returns the affected rowcount
+    affected = db.reset_relevance()
+    assert affected == 3
+    for s in (s1, s2, s3):
+        row = db.get_segment(s)
+        assert row["relevant"] is None and row["relevance_source"] is None
+
+
+def test_set_relevance_overwrites_previous_verdict(db):
+    s1, _s2, _s3 = _three_segments(db)
+    db.set_relevance(segment_id=s1, relevant=False, source="schlagwort")
+    db.set_relevance(segment_id=s1, relevant=True, source="llm")
+    row = db.get_segment(s1)
+    assert row["relevant"] == 1 and row["relevance_source"] == "llm"
+
+
+def test_count_segments_by_relevance_buckets(db):
+    s1, s2, s3 = _three_segments(db)
+    db.set_relevance(segment_id=s1, relevant=True, source="llm")
+    db.set_relevance(segment_id=s2, relevant=False, source="llm")
+    # s3 stays open (relevant IS NULL)
+    assert db.count_segments_by_relevance() == {
+        "relevant": 1,
+        "irrelevant": 1,
+        "offen": 1,
+    }
+
+
+def test_count_segments_by_relevance_empty(db):
+    assert db.count_segments_by_relevance() == {
+        "relevant": 0,
+        "irrelevant": 0,
+        "offen": 0,
+    }
+
+
+def test_iter_segments_with_document_relevanz_filter(db):
+    s1, s2, s3 = _three_segments(db)
+    db.set_relevance(segment_id=s1, relevant=True, source="llm")
+    db.set_relevance(segment_id=s2, relevant=False, source="llm")
+    # s3 open
+
+    assert [r["id"] for r in db.iter_segments_with_document(relevanz="relevant")] == [s1]
+    assert [r["id"] for r in db.iter_segments_with_document(relevanz="irrelevant")] == [s2]
+    assert [r["id"] for r in db.iter_segments_with_document(relevanz="offen")] == [s3]
+    # the document join columns are still present with the relevanz filter
+    row = next(iter(db.iter_segments_with_document(relevanz="relevant")))
+    assert row["source_id"] == "d" and row["title"] == "T"
+
+
+def test_iter_segments_with_document_only_relevant_unchanged(db):
+    s1, _s2, _s3 = _three_segments(db)
+    db.set_relevance(segment_id=s1, relevant=True, source="llm")
+    # backward compat: only_relevant keeps relevant=1, excludes 0 and NULL
+    assert [r["id"] for r in db.iter_segments_with_document(only_relevant=True)] == [s1]
+    # default (no filter) returns every segment
+    assert len(list(db.iter_segments_with_document())) == 3
+
+
+def test_iter_segments_with_document_conflicting_params_raises(db):
+    _three_segments(db)
+    with pytest.raises(ValueError):
+        list(db.iter_segments_with_document(only_relevant=True, relevanz="relevant"))
+
+
+def test_iter_segments_with_document_bad_relevanz_raises(db):
+    _three_segments(db)
+    with pytest.raises(ValueError):
+        list(db.iter_segments_with_document(relevanz="bogus"))
+
+
+# ------------------------------------------------ M4 list_prompt_versions ----
+def test_list_prompt_versions_ordering_and_counts(db):
+    pv1 = db.get_or_create_prompt_version(hash="h1", template_text="T", codebook_yaml="Y")
+    pv2 = db.get_or_create_prompt_version(hash="h2", template_text="T", codebook_yaml="Y2")
+    pv3 = db.get_or_create_prompt_version(hash="h3", template_text="T", codebook_yaml="Y3")
+    coder = db.get_or_create_coder(type="llm", name="m")
+    run = db.create_run(coder_id=coder, prompt_version_id=pv1)
+    doc = db.insert_document(source_id="d", title=None, date=None, text="abcd", meta={})
+    s1, s2 = db.insert_segments(doc, [_seg(0, 0, 2, "ab"), _seg(1, 2, 4, "cd")])
+    _insert(db, s1, coder, pv1, run, "v1")
+    _insert(db, s2, coder, pv1, run, "v1")
+    _insert(db, s1, coder, pv2, run, "v1")
+    # pv3 is never coded -> n_codings must be 0 (LEFT JOIN)
+
+    rows = db.list_prompt_versions()
+    assert [r["id"] for r in rows] == [pv1, pv2, pv3]  # ascending by id
+    by_id = {r["id"]: r for r in rows}
+    assert by_id[pv1]["n_codings"] == 2
+    assert by_id[pv2]["n_codings"] == 1
+    assert by_id[pv3]["n_codings"] == 0
+    assert by_id[pv1]["hash"] == "h1"
+    assert by_id[pv1]["created_at"] is not None
+
+
+def test_list_prompt_versions_empty(db):
+    assert db.list_prompt_versions() == []
+
+
+# ------------------------------------------------ M4 document_created_span ----
+def test_document_created_span_empty_and_filled(db):
+    assert db.document_created_span() == (None, None)
+    db.insert_document(source_id="a", title=None, date=None, text="x", meta={})
+    db.insert_document(source_id="b", title=None, date=None, text="y", meta={})
+    von, bis = db.document_created_span()
+    assert von is not None and bis is not None
+    assert von <= bis

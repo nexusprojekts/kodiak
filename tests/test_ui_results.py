@@ -187,3 +187,48 @@ def test_results_generate_button_writes_files(tmp_path, monkeypatch):
     assert (paths.ergebnisse / "reliabilitaet.html").exists()
     expected = t("ui.results.erzeugt", dir=str(paths.ergebnisse))
     assert expected in [s.value for s in at.success]
+
+
+# --------------------------------------------------------------------------- #
+# M4 — dedicated download buttons for the time series and the methods report
+# --------------------------------------------------------------------------- #
+def test_results_special_downloads_appear_when_files_exist(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths, _config = _prepare_project(tmp_path, seed=False)
+
+    paths.ergebnisse.mkdir(parents=True, exist_ok=True)
+    (paths.ergebnisse / "zeitreihe.csv").write_text(
+        "zeiteinheit,n_segmente\n2024-01,3\n", encoding="utf-8"
+    )
+    (paths.ergebnisse / "methodenbericht.md").write_text(
+        "# Methods report\n", encoding="utf-8"
+    )
+
+    at = AppTest.from_function(
+        _results_driver, default_timeout=30, args=(str(paths.root),)
+    )
+    at.run()
+    assert not at.exception
+
+    labels = [b.label for b in at.get("download_button")]
+    assert t("ui.results.zeitreihe") in labels
+    assert t("ui.results.methodenbericht") in labels
+    # Both file names are listed.
+    listed = "\n".join(m.value for m in at.markdown)
+    assert "zeitreihe.csv" in listed
+    assert "methodenbericht.md" in listed
+
+
+def test_results_special_downloads_absent_when_files_missing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths, _config = _prepare_project(tmp_path, seed=False)
+
+    at = AppTest.from_function(
+        _results_driver, default_timeout=30, args=(str(paths.root),)
+    )
+    at.run()
+    assert not at.exception
+
+    labels = [b.label for b in at.get("download_button")]
+    assert t("ui.results.zeitreihe") not in labels
+    assert t("ui.results.methodenbericht") not in labels

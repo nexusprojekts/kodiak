@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from kodiak.config import (
+    RELEVANZ_VARIABLE,
     Codebuch,
     Config,
     KonfigurationsFehler,
@@ -69,7 +70,8 @@ def test_example_config_defaults_present():
     # Optional blocks omitted in the example must fall back to defaults.
     cfg = load_config(CONFIG_YAML)
     assert cfg.codierung.wiederholungen == 1
-    assert cfg.auswertung.zeiteinheit == "keine"
+    # M4 (contract §1.11): the example sets zeiteinheit explicitly to "monat".
+    assert cfg.auswertung.zeiteinheit == "monat"
     assert cfg.relevanzfilter.aktiv is False
 
 
@@ -612,3 +614,97 @@ def test_error_language_default_en_and_switch_de():
         config_from_yaml(bad)
     assert "Trennmuster" in str(ei_de.value)
     # (autouse fixture restores English afterwards)
+
+
+# --------------------------------------------------------------------------- #
+# M4 §1.1 — RELEVANZ_VARIABLE constant
+# --------------------------------------------------------------------------- #
+def test_relevanz_variable_constant():
+    assert RELEVANZ_VARIABLE == "_relevanz"
+
+
+# --------------------------------------------------------------------------- #
+# M4 §1.1 — pruefung.gefiltert_* (filter validation sample)
+# --------------------------------------------------------------------------- #
+def test_gefiltert_defaults(tmp_path):
+    cfg = load_config(_write(tmp_path, "config.yaml", "projekt:\n  name: x\n"))
+    assert cfg.pruefung.gefiltert_prozent == 5.0
+    assert cfg.pruefung.gefiltert_min_n == 30
+
+
+def test_gefiltert_prozent_bounds_inclusive(tmp_path):
+    for val in (0, 100):
+        text = f"projekt:\n  name: x\npruefung:\n  gefiltert_prozent: {val}\n"
+        cfg = load_config(_write(tmp_path, "config.yaml", text))
+        assert cfg.pruefung.gefiltert_prozent == float(val)
+
+
+def test_gefiltert_prozent_below_zero_rejected(tmp_path):
+    text = "projekt:\n  name: x\npruefung:\n  gefiltert_prozent: -1\n"
+    with pytest.raises(KonfigurationsFehler) as ei:
+        load_config(_write(tmp_path, "config.yaml", text))
+    assert t("error.config.gefiltert_prozent") in str(ei.value)
+
+
+def test_gefiltert_prozent_above_hundred_rejected(tmp_path):
+    text = "projekt:\n  name: x\npruefung:\n  gefiltert_prozent: 101\n"
+    with pytest.raises(KonfigurationsFehler) as ei:
+        load_config(_write(tmp_path, "config.yaml", text))
+    assert t("error.config.gefiltert_prozent") in str(ei.value)
+
+
+def test_gefiltert_min_n_negative_rejected(tmp_path):
+    text = "projekt:\n  name: x\npruefung:\n  gefiltert_min_n: -1\n"
+    with pytest.raises(KonfigurationsFehler) as ei:
+        load_config(_write(tmp_path, "config.yaml", text))
+    assert t("error.config.gefiltert_min_n") in str(ei.value)
+
+
+# --------------------------------------------------------------------------- #
+# M4 §1.1 — ModellConfig.seed
+# --------------------------------------------------------------------------- #
+def _model_config(tmp_path, extra: str = "") -> Config:
+    text = (
+        "projekt:\n  name: x\n"
+        "import:\n  importer: generic_csv\n"
+        "modelle:\n  - name: m\n    provider: mock\n" + extra
+    )
+    return load_config(_write(tmp_path, "config.yaml", text))
+
+
+def test_modell_seed_default_is_42(tmp_path):
+    cfg = _model_config(tmp_path)
+    assert cfg.modelle[0].seed == 42
+
+
+def test_modell_seed_null_accepted(tmp_path):
+    cfg = _model_config(tmp_path, extra="    seed: null\n")
+    assert cfg.modelle[0].seed is None
+
+
+def test_modell_seed_custom_value(tmp_path):
+    cfg = _model_config(tmp_path, extra="    seed: 7\n")
+    assert cfg.modelle[0].seed == 7
+
+
+# --------------------------------------------------------------------------- #
+# M4 §1.1 — reserved variable names (leading underscore)
+# --------------------------------------------------------------------------- #
+def test_variable_name_relevanz_rejected():
+    text = "variablen:\n  - name: _relevanz\n    typ: nominal\n    kategorien: [a, b]\n"
+    with pytest.raises(KonfigurationsFehler) as ei:
+        codebuch_from_yaml(text)
+    assert t("error.config.variable_name_reserved", name="_relevanz") in str(ei.value)
+
+
+def test_variable_name_underscore_prefix_rejected():
+    text = "variablen:\n  - name: _intern\n    typ: nominal\n    kategorien: [a, b]\n"
+    with pytest.raises(KonfigurationsFehler) as ei:
+        codebuch_from_yaml(text)
+    assert t("error.config.variable_name_reserved", name="_intern") in str(ei.value)
+
+
+def test_variable_normal_name_still_accepted():
+    text = "variablen:\n  - name: haltung\n    typ: nominal\n    kategorien: [a, b]\n"
+    cb = codebuch_from_yaml(text)
+    assert cb.variablen_namen() == ["haltung"]

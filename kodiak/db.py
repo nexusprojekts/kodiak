@@ -201,6 +201,18 @@ class Database:
     def count_documents(self) -> int:
         return int(self._conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
 
+    def document_created_span(self) -> tuple[str | None, str | None]:
+        """Return ``(MIN(created_at), MAX(created_at))`` over ``documents``.
+
+        ``(None, None)`` on an empty table. ``created_at`` is the import
+        timestamp (when the row was added), not the document's own ``date``.
+        Used by the methods report to document the import period.
+        """
+        row = self._conn.execute(
+            "SELECT MIN(created_at) AS von, MAX(created_at) AS bis FROM documents"
+        ).fetchone()
+        return (row["von"], row["bis"])
+
     # -------------------------------------------------------------- segments
     def insert_segments(
         self, document_id: int, segments: "list[Segment]"
@@ -244,9 +256,22 @@ class Database:
         yield from self._conn.execute(sql).fetchall()
 
     def iter_segments_with_document(
-        self, *, only_relevant: bool = False
+        self, *, only_relevant: bool = False, relevanz: str | None = None
     ) -> Iterator[sqlite3.Row]:
-        """Segments joined with their document (title/date/source_id)."""
+        """Segments joined with their document (title/date/source_id).
+
+        ``only_relevant=True`` keeps only ``relevant = 1`` segments (unchanged,
+        backward compatible). ``relevanz`` selects a single relevance bucket:
+        ``"relevant"`` -> ``relevant = 1``, ``"irrelevant"`` -> ``relevant = 0``,
+        ``"offen"`` -> ``relevant IS NULL``. Passing both ``only_relevant=True``
+        and ``relevanz``, or an unknown ``relevanz`` value, is a programmer error
+        and raises ``ValueError`` (not localized).
+        """
+        if only_relevant and relevanz is not None:
+            raise ValueError(
+                "iter_segments_with_document: pass either only_relevant or "
+                "relevanz, not both"
+            )
         sql = (
             "SELECT s.*, "
             "d.source_id AS source_id, d.title AS title, d.date AS date "
@@ -254,11 +279,69 @@ class Database:
         )
         if only_relevant:
             sql += " WHERE s.relevant = 1"
+        elif relevanz is not None:
+            clause = {
+                "relevant": " WHERE s.relevant = 1",
+                "irrelevant": " WHERE s.relevant = 0",
+                "offen": " WHERE s.relevant IS NULL",
+            }.get(relevanz)
+            if clause is None:
+                raise ValueError(
+                    f"iter_segments_with_document: unknown relevanz value {relevanz!r}"
+                )
+            sql += clause
         sql += " ORDER BY s.id"
         yield from self._conn.execute(sql).fetchall()
 
     def count_segments(self) -> int:
         return int(self._conn.execute("SELECT COUNT(*) FROM segments").fetchone()[0])
+
+    def count_segments_by_relevance(self) -> dict[str, int]:
+        """Segment counts by relevance bucket.
+
+        Keys are always present (0 when empty): ``relevant`` (relevant = 1),
+        ``irrelevant`` (relevant = 0), ``offen`` (relevant IS NULL).
+        """
+        row = self._conn.execute(
+            "SELECT "
+            "SUM(CASE WHEN relevant = 1 THEN 1 ELSE 0 END) AS relevant, "
+            "SUM(CASE WHEN relevant = 0 THEN 1 ELSE 0 END) AS irrelevant, "
+            "SUM(CASE WHEN relevant IS NULL THEN 1 ELSE 0 END) AS offen "
+            "FROM segments"
+        ).fetchone()
+        return {
+            "relevant": int(row["relevant"] or 0),
+            "irrelevant": int(row["irrelevant"] or 0),
+            "offen": int(row["offen"] or 0),
+        }
+
+    def set_relevance(self, *, segment_id: int, relevant: bool, source: str) -> None:
+        """Persist a relevance verdict for one segment (UPDATE + commit).
+
+        Committed immediately so an interrupted relevance-filter run resumes
+        without re-deciding already-stored segments (crash safety). ``source``
+        is one of the schema vocabulary values (``schlagwort``/``llm``/
+        ``llm_fehler``).
+        """
+        with self._lock:
+            self._conn.execute(
+                "UPDATE segments SET relevant = ?, relevance_source = ? WHERE id = ?",
+                (int(relevant), source, segment_id),
+            )
+            self._conn.commit()
+
+    def reset_relevance(self) -> int:
+        """Clear relevance for ALL segments (used by ``filter --alle``).
+
+        Sets ``relevant``/``relevance_source`` back to NULL and returns the
+        number of affected rows.
+        """
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE segments SET relevant = NULL, relevance_source = NULL"
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
 
     # ---------------------------------------------------------------- coders
     def get_or_create_coder(
@@ -406,6 +489,23 @@ class Database:
             "SELECT MAX(id) AS mx FROM prompt_versions"
         ).fetchone()
         return None if row["mx"] is None else int(row["mx"])
+
+    def list_prompt_versions(self) -> list[sqlite3.Row]:
+        """All prompt versions with their coding counts, ordered by id ascending.
+
+        Each row carries ``id``, ``hash``, ``created_at`` and ``n_codings`` (the
+        number of ``codings`` rows for that version; 0 when none) via a LEFT
+        JOIN, so pilot-only or never-coded versions still appear. Used by the
+        methods report to document every prompt/codebook version ever coded with.
+        """
+        return self._conn.execute(
+            "SELECT pv.id AS id, pv.hash AS hash, pv.created_at AS created_at, "
+            "COUNT(c.id) AS n_codings "
+            "FROM prompt_versions pv "
+            "LEFT JOIN codings c ON c.prompt_version_id = pv.id "
+            "GROUP BY pv.id, pv.hash, pv.created_at "
+            "ORDER BY pv.id ASC"
+        ).fetchall()
 
     # ------------------------------------------------------------------ runs
     def create_run(self, *, coder_id: int, prompt_version_id: int) -> int:

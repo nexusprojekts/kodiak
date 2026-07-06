@@ -17,6 +17,7 @@ assertions use the English reference strings via ``t()``.
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ from kodiak.config import (
     ImportConfig,
     ModellConfig,
     ProjektConfig,
+    RelevanzfilterConfig,
     init_project,
     load_codebuch,
     project_paths,
@@ -90,6 +92,77 @@ def _prepare_project(tmp_path: Path, *, seed: bool = True):
         finally:
             db.close()
     return paths
+
+
+def _prepare_filter_project(tmp_path: Path):
+    """Prepared project with the relevance filter active (mock filter model).
+
+    Segments are imported/segmented but left undecided (``offen``), so the filter
+    card's status line and a mock filter run can be exercised. ``methode=beides``
+    with a mock filter model keeps everything offline.
+    """
+    root = tmp_path / "projekte" / "beispiel"
+    paths = init_project(str(root))
+
+    shutil.copy(
+        _EXAMPLES / "beispiel_daten.csv", paths.eingang / "beispiel_daten.csv"
+    )
+    shutil.copy(_EXAMPLES / "beispiel_codebuch.yaml", paths.codebuch_yaml)
+
+    config = Config(
+        sprache="en",
+        projekt=ProjektConfig(name="beispiel", beschreibung="original text"),
+        import_=ImportConfig(
+            importer="generic_csv",
+            params={
+                "datei": "daten/eingang/beispiel_daten.csv",
+                "spalten": {
+                    "id": "id",
+                    "text": "text",
+                    "datum": "datum",
+                    "meta": ["quelle"],
+                },
+            },
+        ),
+        modelle=[ModellConfig(name="mock-a", provider="mock")],
+        relevanzfilter=RelevanzfilterConfig(
+            aktiv=True,
+            methode="beides",
+            schlagwoerter=["die", "und", "das", "e"],
+            modell="mock-a",
+        ),
+    )
+    save_config(config, paths.config_yaml)
+
+    db = Database(paths.db)
+    db.init_schema()
+    try:
+        workflow.run_import(db, config, project_dir=paths.root)
+        workflow.run_segment(db, config)
+    finally:
+        db.close()
+    return paths
+
+
+def _wait_for_filter_done(paths, *, timeout: float = 60.0) -> dict:
+    """Deadline-poll the project DB until no segment is undecided (or timeout).
+
+    Synchronizes the test with the background filter worker without fixed
+    sleeps: returns as soon as every verdict is durably committed (WAL +
+    per-verdict commit), or after ``timeout`` with the last observed counts —
+    the caller's assertions then fail with those counts as evidence.
+    """
+    deadline = time.monotonic() + timeout
+    db = Database(paths.db)
+    db.init_schema()
+    try:
+        while True:
+            counts = db.count_segments_by_relevance()
+            if counts["offen"] == 0 or time.monotonic() >= deadline:
+                return counts
+            time.sleep(0.1)
+    finally:
+        db.close()
 
 
 def _by_key(elements, key: str):
@@ -262,6 +335,97 @@ def test_analysis_card_writes_files_and_renders_table(tmp_path, monkeypatch):
         for el in at.dataframe
     )
     assert any(t("ui.dashboard.card_analyze.done") in s.value for s in at.success)
+
+
+# --------------------------------------------------------------------------- #
+# M4 — relevance filter card (only rendered when the filter is active)
+# --------------------------------------------------------------------------- #
+def test_filter_card_absent_when_filter_inactive(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = _prepare_project(tmp_path)  # filter off by default
+
+    at = AppTest.from_function(
+        _dashboard_driver, default_timeout=30, args=(str(paths.root),)
+    )
+    at.run()
+    assert not at.exception
+
+    subheaders = [s.value for s in at.subheader]
+    assert t("ui.dashboard.card_filter.title") not in subheaders
+    # The minimal path keeps exactly the five M3 cards.
+    for key in (
+        "ui.dashboard.card_import.title",
+        "ui.dashboard.card_segment.title",
+        "ui.dashboard.card_code.title",
+        "ui.dashboard.card_review.title",
+        "ui.dashboard.card_analyze.title",
+    ):
+        assert t(key) in subheaders
+
+
+def test_filter_card_visible_and_status_when_active(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = _prepare_filter_project(tmp_path)
+
+    at = AppTest.from_function(
+        _dashboard_driver, default_timeout=30, args=(str(paths.root),)
+    )
+    at.run()
+    assert not at.exception
+
+    subheaders = [s.value for s in at.subheader]
+    assert t("ui.dashboard.card_filter.title") in subheaders
+    # 20 segments, none decided yet → status reports all undecided.
+    captions = [c.value for c in at.caption]
+    assert (
+        t("ui.dashboard.card_filter.status", relevant=0, irrelevant=0, offen=20)
+        in captions
+    ), captions
+
+
+def test_filter_card_mock_run_decides_segments_and_shows_done(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = _prepare_filter_project(tmp_path)
+
+    # Generous script timeout: the whole poll loop runs inside one .run(), and
+    # full-suite CPU contention must not shut the runner down mid-poll.
+    at = AppTest.from_function(
+        _dashboard_driver, default_timeout=120, args=(str(paths.root),)
+    )
+    at.run()
+    assert not at.exception
+
+    # Toggle the mock filter and start; the poll loop runs inside .run().
+    _by_key(at.checkbox, "dash_filter_mock").set_value(True)
+    _by_key(at.button, "dash_filter_start").set_value(True)
+    at.run()
+    assert not at.exception
+
+    # Synchronize with the daemon worker via a deadline loop on the DB (the
+    # script run normally joins the thread, but under heavy load it can end
+    # while the worker is still writing) — then assert every segment is decided.
+    counts = _wait_for_filter_done(paths, timeout=60.0)
+    assert counts["offen"] == 0, counts
+
+    expected = t(
+        "ui.dashboard.card_filter.done",
+        n_relevant=counts["relevant"],
+        n_irrelevant=counts["irrelevant"],
+    )
+    successes = [s.value for s in at.success]
+    if expected not in successes:
+        # Benign race only: the script run ended with the thread bag still in
+        # session state. One more run resumes the poll branch (the worker is
+        # provably finished now) and renders the outcome. Anything else — e.g.
+        # a worker error shown via st.error — must fail loudly below.
+        assert "filter_run" in at.session_state, (
+            successes,
+            [e.value for e in at.error],
+        )
+        at.run()
+        assert not at.exception
+        successes = [s.value for s in at.success]
+    assert expected in successes, (successes, [e.value for e in at.error])
 
 
 def test_settings_tab_save_writes_config(tmp_path, monkeypatch):
