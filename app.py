@@ -93,6 +93,21 @@ def _page_results() -> None:
         st.error(str(exc))
 
 
+def _page_advanced() -> None:
+    paths = state.get_paths()
+    if paths is None:
+        from kodiak.ui import wizard
+
+        wizard.render(None)
+        return
+    from kodiak.ui import advanced
+
+    try:
+        advanced.render(paths)
+    except KodiakError as exc:
+        st.error(str(exc))
+
+
 def _page_settings() -> None:
     paths = state.get_paths()
     if paths is None:
@@ -160,6 +175,7 @@ _dashboard_page = st.Page(_page_dashboard, title=t("ui.sidebar.nav_dashboard"))
 _pilot_page = st.Page(_page_pilot, title=t("ui.pages.pilot"))
 _review_page = st.Page(_page_review, title=t("ui.pages.review"))
 _results_page = st.Page(_page_results, title=t("ui.pages.results"))
+_advanced_page = st.Page(_page_advanced, title=t("ui.sidebar.nav_advanced"))
 _settings_page = st.Page(_page_settings, title=t("ui.sidebar.nav_settings"))
 
 _wizard_default = paths is None or not state.ui_state_load(paths).get("wizard_done")
@@ -177,6 +193,7 @@ else:
         _pilot_page,
         _review_page,
         _results_page,
+        _advanced_page,
         _wizard_page,
         _settings_page,
     ]
@@ -185,6 +202,7 @@ else:
         "pilot": _pilot_page,
         "review": _review_page,
         "results": _results_page,
+        "advanced": _advanced_page,
         "wizard": _wizard_page,
         "settings": _settings_page,
     }

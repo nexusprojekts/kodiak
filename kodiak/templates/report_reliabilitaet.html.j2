@@ -214,6 +214,36 @@
   </table>
 </div>
 
+{% if prompt_stabilitaet %}
+<h2>{{ t("report.stab.titel") }}</h2>
+<p class="note">{{ t("report.stab.hinweis") }}</p>
+<p class="meta">{{ t("report.stab.meta", v=prompt_stabilitaet.v, p=prompt_stabilitaet.p, n=prompt_stabilitaet.n, seed=prompt_stabilitaet.seed) }}</p>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>{{ t("report.stab.spalte_modell") }}</th>
+        <th>{{ t("report.stab.spalte_variable") }}</th>
+        <th>{{ t("report.stab.spalte_alpha") }}</th>
+        <th>{{ t("report.stab.spalte_n") }}</th>
+        <th>{{ t("report.stab.spalte_varianten") }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in prompt_stabilitaet.rows %}
+      <tr>
+        <td>{{ r.modell }}</td>
+        <td>{{ r.variable }}</td>
+        <td>{{ r.alpha }}</td>
+        <td>{{ r.n }}</td>
+        <td>{{ r.varianten }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
 <footer>
   <p>{{ t("report.erklaerung") }}</p>
 </footer>

@@ -848,6 +848,7 @@ def run_coding(
     force_mock: bool = False,
     segment_ids: set[int] | None = None,
     log_dir: Path | None = None,
+    system_template: str | None = None,
 ) -> dict[str, dict]:
     """Code all segments with every active model, resume-safe and in parallel.
 
@@ -891,6 +892,12 @@ def run_coding(
     ``log_dir`` (default ``None``): when set, each run appends one JSONL line per
     completed LLM call to ``log_dir/lauf_<run_id>.jsonl`` (raw response + valid/
     invalid variables, or a provider-error line), guarded by one lock per file.
+
+    ``system_template`` (default ``None`` → the fixed :data:`SYSTEM_TEMPLATE`):
+    the prompt-stability module (plan §8.9) passes a paraphrased scaffold here so
+    the same segments are coded under an alternative system prompt. The caller
+    must supply a matching ``prompt_version_id`` (hashed over that template), so
+    resume, export and reliability keep paraphrase codings strictly separate.
     """
     variablen = codebuch.variablen_namen()
     wiederholungen = config.codierung.wiederholungen
@@ -984,6 +991,7 @@ def run_coding(
                 dokument_kontext=dokument_kontext,
                 titel=item.titel,
                 datum=item.datum,
+                template=system_template,
             )
             try:
                 results_by_var, call_info = _code_item(

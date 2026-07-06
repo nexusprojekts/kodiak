@@ -15,7 +15,11 @@ median falls back to ``median_low`` and is flagged non-unique).
 
 The ``datum`` column is omitted entirely when every document date is ``None``
 (acceptance criterion #8: the minimal date-free path never fabricates a date).
-Parquet export and time-series aggregation are out of scope for M1.
+
+Each CSV is additionally written as a Parquet file next to it (plan §8.8):
+``datensatz.parquet`` / ``datensatz_wide.parquet`` from the very same
+DataFrame. The returned paths stay the CSV paths (frozen return type); the
+Parquet files are a bonus artifact for downstream tooling.
 
 See docs/dev/M1_CONTRACT.md §1.9 for the interface contract.
 """
@@ -152,6 +156,8 @@ def export_long(
     df = pd.DataFrame(rows, columns=columns)
     path = out_dir / "datensatz.csv"
     df.to_csv(path, index=False, encoding="utf-8", sep=",")
+    # Parquet twin from the same DataFrame (plan §8.8); return stays the CSV.
+    df.to_parquet(path.with_suffix(".parquet"), engine="pyarrow", index=False)
     return path
 
 
@@ -236,6 +242,8 @@ def export_wide(
     df = pd.DataFrame(rows, columns=all_cols)
     path = out_dir / "datensatz_wide.csv"
     df.to_csv(path, index=False, encoding="utf-8", sep=",")
+    # Parquet twin from the same DataFrame (plan §8.8); return stays the CSV.
+    df.to_parquet(path.with_suffix(".parquet"), engine="pyarrow", index=False)
     return path
 
 
@@ -250,11 +258,21 @@ def export_all(
     prompt_version_id: int,
     out_dir: Path,
 ) -> list[Path]:
-    """Write both the long and wide datasets; return their paths."""
+    """Write both datasets (CSV + Parquet); return all four paths.
+
+    Order: ``[long_csv, wide_csv, long_parquet, wide_parquet]`` (plan §8.8). The
+    Parquet files are written by :func:`export_long` / :func:`export_wide` next
+    to their CSVs; the paths are derived here so callers can display all outputs.
+    """
     long_path = export_long(
         db, codebuch, prompt_version_id=prompt_version_id, out_dir=out_dir
     )
     wide_path = export_wide(
         db, codebuch, prompt_version_id=prompt_version_id, out_dir=out_dir
     )
-    return [long_path, wide_path]
+    return [
+        long_path,
+        wide_path,
+        long_path.with_suffix(".parquet"),
+        wide_path.with_suffix(".parquet"),
+    ]

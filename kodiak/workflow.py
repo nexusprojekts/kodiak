@@ -126,8 +126,13 @@ def _resolve_pv(db: Database, codebuch_raw: str) -> tuple[int | None, bool]:
     Returns ``(pv_id, matched_active)``: ``matched_active`` is ``True`` when a
     prompt version for the active codebook exists. ``pv_id`` is ``None`` only
     when no prompt version exists at all (nothing coded yet).
+
+    The fallback is scoped to the fixed system-prompt skeleton
+    (``render_template_text``), so a paraphrase version from the prompt-stability
+    module (plan §8.9) — coded with a different scaffold — is never analyzed as
+    if it were the main coding.
     """
-    latest = db.latest_prompt_version_id()
+    latest = db.latest_prompt_version_id(template_text=render_template_text())
     if latest is None:
         return None, False
     active_hash = prompt_version_hash(render_template_text(), codebuch_raw)
@@ -621,6 +626,19 @@ def run_analyze(
         db, config, codebuch, prompt_version_id=pv_id, out_dir=ergebnisse
     )
 
+    # --- M5: optional prompt-stability results (plan §8.9). Strictly optional: --
+    # present only when a stability run wrote ``stabilitaet.json``. Loaded into
+    # the summary (and thus reliabilitaet.json) and passed to both report
+    # renderers; a missing/corrupt file leaves no key and no section (diagnostic).
+    stab_path = ergebnisse / "stabilitaet.json"
+    if stab_path.exists():
+        try:
+            summary["prompt_stabilitaet"] = json.loads(
+                stab_path.read_text(encoding="utf-8")
+            )
+        except (ValueError, OSError):
+            pass  # a corrupt stability file must never break analyze
+
     ergebnisse.mkdir(parents=True, exist_ok=True)
     json_path = ergebnisse / "reliabilitaet.json"
     json_path.write_text(
@@ -716,6 +734,7 @@ def run_analyze(
             warnings=warnings,
             fn_hint=fn_hint,
             fn_schaetzung=fn_schaetzung,
+            prompt_stabilitaet=summary.get("prompt_stabilitaet"),
             out_path=ergebnisse / "reliabilitaet.html",
         )
         document_reports = _reports.render_all_document_reports(
@@ -913,7 +932,9 @@ def draw_review_sample(
 
     dissent_ids: set[int] = set()
     if config.pruefung.dissens_faelle_einschliessen:
-        pv_id = db.latest_prompt_version_id()
+        # Scope to the fixed skeleton so dissent is measured on the main coding,
+        # never on a paraphrase version from the stability module (plan §8.9).
+        pv_id = db.latest_prompt_version_id(template_text=render_template_text())
         if pv_id is not None:
             dissent_ids = _dissent_segments(db, pv_id) - sampled_ids
 

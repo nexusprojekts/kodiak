@@ -165,6 +165,15 @@ class AuswertungConfig(BaseModel):
     externe_reihen: list[ExterneReiheConfig] = Field(default_factory=list)
 
 
+class StabilitaetConfig(BaseModel):
+    # Prompt-stability module (plan §8.9): number of paraphrases of the system
+    # prompt scaffold and the size of the random subsample coded with each
+    # variant. Diagnostic only — never a validity/reliability claim.
+    model_config = ConfigDict(extra="forbid")
+    paraphrasen: int = Field(default=5, ge=1)
+    subsample_n: int = Field(default=30, ge=2)
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     sprache: Literal["en", "de"] = "en"
@@ -178,6 +187,7 @@ class Config(BaseModel):
     codierung: CodierungConfig = Field(default_factory=CodierungConfig)
     pruefung: PruefungConfig = Field(default_factory=PruefungConfig)
     auswertung: AuswertungConfig = Field(default_factory=AuswertungConfig)
+    stabilitaet: StabilitaetConfig = Field(default_factory=StabilitaetConfig)
 
     def aktive_modelle(self) -> list[ModellConfig]:
         """Return the models flagged ``aktiv`` (i.e. actually used for coding)."""

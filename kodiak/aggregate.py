@@ -297,7 +297,9 @@ def export_timeseries(
 
     ``auswertung.zeiteinheit == "keine"`` short-circuits to ``(None, [])`` and
     writes nothing (the file must be absent afterwards, AC #8). Otherwise the
-    CSV is UTF-8 with point decimals and ISO bucket labels sorted ascending.
+    CSV is UTF-8 with point decimals and ISO bucket labels sorted ascending, and
+    a ``zeitreihe.parquet`` twin is written next to it (plan §8.8); the returned
+    path stays the CSV.
     """
     if config.auswertung.zeiteinheit == "keine":
         return (None, [])
@@ -314,4 +316,6 @@ def export_timeseries(
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "zeitreihe.csv"
     df.to_csv(path, index=False, encoding="utf-8", sep=",")
+    # Parquet twin from the same DataFrame (plan §8.8); return stays the CSV.
+    df.to_parquet(path.with_suffix(".parquet"), engine="pyarrow", index=False)
     return (path, warnungen)

@@ -48,7 +48,7 @@ from kodiak.config import (
     dump_codebuch_yaml,
 )
 from kodiak import coding
-from kodiak.i18n import t
+from kodiak.i18n import CATALOG, t
 from kodiak.importers.base import available_importers, get_importer
 from kodiak.prompts import build_system_prompt
 from kodiak.segmenter import SegmentierungFehler, segment
@@ -106,8 +106,13 @@ def datenquelle_form(
     importer = st.selectbox(
         t("ui.wizard.step2.importer"), importers, index=idx, key=key("importer")
     ) if importers else None
-    if importer == "generic_csv":
-        st.caption(t("ui.wizard.step2.importer_generic_csv"))
+    # Show the importer description caption whenever the catalog carries one
+    # (generic_csv, txt_folder, docx_folder); importers without a description
+    # key — e.g. bundestag_opendata — show nothing (never the ⟪…⟫ sentinel).
+    if importer is not None:
+        desc_key = f"ui.wizard.step2.importer_{importer}"
+        if desc_key in CATALOG:
+            st.caption(t(desc_key))
 
     # File upload into daten/eingang/.
     uploaded = st.file_uploader(t("ui.wizard.step2.upload"), key=key("upload"))

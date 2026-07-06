@@ -221,13 +221,79 @@ def test_export_dates_present_has_datum_column(tmp_path):
 # --------------------------------------------------------------------------- #
 # export_all
 # --------------------------------------------------------------------------- #
-def test_export_all_returns_both_paths(tmp_path):
+def test_export_all_returns_four_paths(tmp_path):
     db, codebuch, pv = _build_db(tmp_path, with_dates=True)
     paths = export_all(db, None, codebuch, prompt_version_id=pv, out_dir=tmp_path / "e")
-    assert len(paths) == 2
-    names = {p.name for p in paths}
-    assert names == {"datensatz.csv", "datensatz_wide.csv"}
+    # M5 §8.8: CSV twins plus their Parquet siblings, in fixed order.
+    assert len(paths) == 4
+    assert [p.name for p in paths] == [
+        "datensatz.csv",
+        "datensatz_wide.csv",
+        "datensatz.parquet",
+        "datensatz_wide.parquet",
+    ]
     assert all(p.exists() for p in paths)
+    db.close()
+
+
+# --------------------------------------------------------------------------- #
+# Parquet twins (plan §8.8)
+# --------------------------------------------------------------------------- #
+def _norm(df: pd.DataFrame) -> list[list[str]]:
+    """String-normalize a DataFrame (NaN/None -> "") for value comparison."""
+    return df.astype(object).where(df.notna(), "").astype(str).values.tolist()
+
+
+def test_export_long_writes_parquet_roundtrip(tmp_path):
+    db, codebuch, pv = _build_db(tmp_path, with_dates=True)
+    out_dir = tmp_path / "ergebnisse"
+    csv_path = export_long(db, codebuch, prompt_version_id=pv, out_dir=out_dir)
+
+    pq_path = out_dir / "datensatz.parquet"
+    assert pq_path.exists()
+
+    pq = pd.read_parquet(pq_path)
+    csv = pd.read_csv(csv_path, dtype=str, keep_default_na=False, encoding="utf-8")
+    # Same columns, same row count, same values (normalized to strings).
+    assert list(pq.columns) == list(csv.columns)
+    assert len(pq) == len(csv) == 8
+    assert _norm(pq) == _norm(csv)
+    db.close()
+
+
+def test_export_wide_writes_parquet_roundtrip(tmp_path):
+    db, codebuch, pv = _build_db(tmp_path, with_dates=True)
+    out_dir = tmp_path / "ergebnisse"
+    csv_path = export_wide(db, codebuch, prompt_version_id=pv, out_dir=out_dir)
+
+    pq_path = out_dir / "datensatz_wide.parquet"
+    assert pq_path.exists()
+
+    pq = pd.read_parquet(pq_path)
+    csv = pd.read_csv(csv_path, dtype=str, keep_default_na=False, encoding="utf-8")
+    assert list(pq.columns) == list(csv.columns)
+    assert len(pq) == len(csv) == 2
+    assert _norm(pq) == _norm(csv)
+    db.close()
+
+
+def test_export_parquet_roundtrip_with_none_dates(tmp_path):
+    # AC#8: date-free path — no datum column, and None values still round-trip.
+    db, codebuch, pv = _build_db(tmp_path, with_dates=False)
+    out_dir = tmp_path / "ergebnisse"
+    long_csv = export_long(db, codebuch, prompt_version_id=pv, out_dir=out_dir)
+    wide_csv = export_wide(db, codebuch, prompt_version_id=pv, out_dir=out_dir)
+
+    long_pq = pd.read_parquet(out_dir / "datensatz.parquet")
+    wide_pq = pd.read_parquet(out_dir / "datensatz_wide.parquet")
+    assert "datum" not in long_pq.columns
+    assert "datum" not in wide_pq.columns
+    assert _norm(long_pq) == _norm(
+        pd.read_csv(long_csv, dtype=str, keep_default_na=False)
+    )
+    assert _norm(wide_pq) == _norm(
+        pd.read_csv(wide_csv, dtype=str, keep_default_na=False)
+    )
     db.close()
 
 

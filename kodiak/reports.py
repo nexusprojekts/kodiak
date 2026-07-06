@@ -28,7 +28,7 @@ if TYPE_CHECKING:  # type-only imports; no runtime import cycle
     from kodiak.reliability import ConfusionResult, ReliabilityReport
 
 
-_TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
+_TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 # Default category palette (§6.1); cycled by category index when a category has
 # no explicit ``farbe``. Segment backgrounds use the colour at 40% alpha ("66").
@@ -119,6 +119,40 @@ def _fn_params(fn: Mapping) -> dict[str, str]:
         "n_codierer": str(fn["n_codierer"]),
         "n_stichprobe": str(fn["n_stichprobe"]),
         "n_verworfen": str(fn["n_verworfen"]),
+    }
+
+
+def _stability_table(stab: Mapping | None) -> dict[str, Any] | None:
+    """Preformat a ``stabilitaet.json`` payload for the report templates.
+
+    Returns ``None`` when there is nothing to show, else a dict with the meta
+    values (``v`` variants, ``p`` paraphrases, ``n`` segments, ``seed``) plus one
+    ``rows`` entry per model × variable (alpha formatted to three decimals or the
+    en-dash). Shared by the reliability HTML report and the Markdown methods
+    report; the section is always labelled *diagnostic* (inter-prompt
+    reliability), never validity/reliability evidence (CLAUDE.md "Niemals").
+    """
+    if not stab:
+        return None
+    varianten = stab.get("varianten") or []
+    rows: list[dict[str, Any]] = []
+    for model, per_var in (stab.get("modelle") or {}).items():
+        for variable, info in per_var.items():
+            rows.append(
+                {
+                    "modell": model,
+                    "variable": variable,
+                    "alpha": _fmt(info.get("alpha"), 3),
+                    "n": info.get("n_units"),
+                    "varianten": info.get("n_varianten"),
+                }
+            )
+    return {
+        "v": len(varianten),
+        "p": stab.get("n_paraphrasen", 0),
+        "n": stab.get("n_segmente"),
+        "seed": stab.get("seed"),
+        "rows": rows,
     }
 
 
@@ -495,6 +529,7 @@ def render_reliability_report(
     warnings: list[str],
     fn_hint: bool,
     fn_schaetzung: Mapping | None = None,
+    prompt_stabilitaet: Mapping | None = None,
     out_path: Path,
 ) -> Path:
     """Render the static reliability report to ``out_path``; return the path.
@@ -504,6 +539,9 @@ def render_reliability_report(
     ``report.fn_schaetzung``) is rendered instead of the red ``report.fn_hinweis``
     hint; the red hint remains only for ``fn_hint and not fn_schaetzung`` (M4
     contract §1.9, AC #12).
+
+    ``prompt_stabilitaet`` (the ``stabilitaet.json`` payload, plan §8.9) adds a
+    conditional diagnostic section (inter-prompt reliability); ``None`` omits it.
     """
     stats_view = []
     for row in coder_stats:
@@ -533,6 +571,7 @@ def render_reliability_report(
         warnings=warnings,
         fn_hint=fn_hint,
         fn_schaetzung=_fn_params(fn_schaetzung) if fn_schaetzung else None,
+        prompt_stabilitaet=_stability_table(prompt_stabilitaet),
         blocks=_block_views(blocks),
         confusion=_confusion_views(codebuch, confusion),
         coder_stats=stats_view,
@@ -762,6 +801,10 @@ def _methods_context(
         "sample": sample_ctx,
         # reliability
         "rel_blocks": _methods_rel_blocks(analyze_summary),
+        # prompt stability (diagnostic; plan §8.9) — present only after a run
+        "prompt_stabilitaet": _stability_table(
+            analyze_summary.get("prompt_stabilitaet")
+        ),
         # invalid rates
         "coder_stats": coder_stats,
         # time aggregation

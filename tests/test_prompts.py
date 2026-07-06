@@ -67,6 +67,42 @@ def test_system_prompt_kontext_fallback_when_empty() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Template override (M5, plan §8.9 prompt stability)
+# --------------------------------------------------------------------------- #
+def test_build_system_prompt_template_override(codebuch: Codebuch) -> None:
+    # A paraphrased scaffold with the same three slots produces a system prompt
+    # that (a) carries the paraphrase marker and (b) still fills in the codebook.
+    para = prompts.SYSTEM_TEMPLATE.replace(
+        "Du bist ein Codierer", "Deine Rolle: Codierer (Paraphrase)"
+    )
+    default = prompts.build_system_prompt(codebuch)
+    overridden = prompts.build_system_prompt(codebuch, template=para)
+    assert overridden != default
+    assert "Paraphrase" in overridden
+    # The filled-in content (codebook + JSON schema) is identical either way.
+    for variable in codebuch.variablen:
+        assert variable.name in overridden
+    assert "codierungen" in overridden
+
+
+def test_build_prompt_template_passthrough(codebuch: Codebuch) -> None:
+    para = prompts.SYSTEM_TEMPLATE.replace("REGELN", "HINWEISE ZUR CODIERUNG")
+    prompt = prompts.build_prompt(codebuch, "Ein Segment.", template=para)
+    assert "HINWEISE ZUR CODIERUNG" in prompt.system
+    assert prompt.user == prompts.build_prompt(codebuch, "Ein Segment.").user
+
+
+def test_prompt_version_hash_differs_by_template(codebuch: Codebuch) -> None:
+    # Same codebook, different scaffold -> different prompt-version hash (so the
+    # paraphrase codings can never collide with the main coding's resume key).
+    raw = "codebook: yaml"
+    para = prompts.SYSTEM_TEMPLATE + "\n(zusätzlicher Hinweis)"
+    h_default = prompts.prompt_version_hash(prompts.render_template_text(), raw)
+    h_para = prompts.prompt_version_hash(para, raw)
+    assert h_default != h_para
+
+
+# --------------------------------------------------------------------------- #
 # response_format
 # --------------------------------------------------------------------------- #
 def test_response_format() -> None:

@@ -484,10 +484,26 @@ class Database:
         ).fetchone()
         return int(row["id"])
 
-    def latest_prompt_version_id(self) -> int | None:
-        row = self._conn.execute(
-            "SELECT MAX(id) AS mx FROM prompt_versions"
-        ).fetchone()
+    def latest_prompt_version_id(
+        self, *, template_text: str | None = None
+    ) -> int | None:
+        """Return the id of the newest prompt version, or ``None`` when none exist.
+
+        ``template_text`` (default ``None`` → all versions) restricts the search
+        to versions with that exact skeleton. Analyze/pruefliste fallbacks pass
+        the fixed :func:`kodiak.prompts.render_template_text` so a paraphrase
+        version from the prompt-stability module (plan §8.9) — which stores a
+        different ``template_text`` — can never be picked up as the fallback.
+        """
+        if template_text is None:
+            row = self._conn.execute(
+                "SELECT MAX(id) AS mx FROM prompt_versions"
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT MAX(id) AS mx FROM prompt_versions WHERE template_text = ?",
+                (template_text,),
+            ).fetchone()
         return None if row["mx"] is None else int(row["mx"])
 
     def list_prompt_versions(self) -> list[sqlite3.Row]:

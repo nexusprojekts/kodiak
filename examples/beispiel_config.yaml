@@ -38,3 +38,9 @@ pruefung:
   # gefiltert_min_n: 30
 auswertung:
   zeiteinheit: monat   # Zeitaggregation der Codierungen (keine|woche|monat|quartal|jahr); erzeugt zeitreihe.csv
+# Prompt-Stabilitätsmodul (diagnostisch, optional; CLI: stability). Codiert ein
+# Zufalls-Subsample mit paraphrasierten System-Prompts und misst Krippendorff's
+# Alpha über die Paraphrasen (Inter-Prompt-Reliabilität, kein Validitätsnachweis):
+# stabilitaet:
+#   paraphrasen: 5     # Anzahl Prompt-Paraphrasen (zusätzlich zum Original)
+#   subsample_n: 30    # Größe des Zufalls-Subsamples

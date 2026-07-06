@@ -132,15 +132,17 @@ def test_boot_registers_m3_pages(tmp_path, monkeypatch):
     assert not at.exception
 
     # app.py publishes the active navigation's page objects; with a project open
-    # that is dashboard, pilot, review, results, wizard, settings (the wizard
-    # stays reachable after setup — M2 §5.1: only the ordering flips).
+    # that is dashboard, pilot, review, results, advanced, wizard, settings (the
+    # wizard stays reachable after setup — M2 §5.1: only the ordering flips; the
+    # M5 "advanced" page sits after results, before wizard).
     nav = at.session_state["nav_pages"]
     assert set(nav) == {
-        "dashboard", "pilot", "review", "results", "wizard", "settings"
+        "dashboard", "pilot", "review", "results", "advanced", "wizard", "settings"
     }, set(nav)
     assert nav["pilot"].title == t("ui.pages.pilot")
     assert nav["review"].title == t("ui.pages.review")
     assert nav["results"].title == t("ui.pages.results")
+    assert nav["advanced"].title == t("ui.sidebar.nav_advanced")
     assert nav["wizard"].title == t("ui.sidebar.nav_wizard")
 
     # The default page (dashboard) rendered without importing the Wave-3 page

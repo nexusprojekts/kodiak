@@ -75,6 +75,34 @@ def test_example_config_defaults_present():
     assert cfg.relevanzfilter.aktiv is False
 
 
+# --------------------------------------------------------------------------- #
+# StabilitaetConfig (M5, plan §8.9)
+# --------------------------------------------------------------------------- #
+def test_stabilitaet_defaults():
+    cfg = config_from_yaml("projekt:\n  name: x\n")
+    assert cfg.stabilitaet.paraphrasen == 5
+    assert cfg.stabilitaet.subsample_n == 30
+
+
+def test_stabilitaet_custom_values():
+    cfg = config_from_yaml(
+        "projekt:\n  name: x\nstabilitaet:\n  paraphrasen: 8\n  subsample_n: 12\n"
+    )
+    assert cfg.stabilitaet.paraphrasen == 8
+    assert cfg.stabilitaet.subsample_n == 12
+
+
+def test_stabilitaet_bounds_and_extra_forbidden():
+    base = "projekt:\n  name: x\n"
+    for text in (
+        base + "stabilitaet:\n  paraphrasen: 0\n",   # ge=1 violated
+        base + "stabilitaet:\n  subsample_n: 1\n",    # ge=2 violated
+        base + "stabilitaet:\n  foo: 1\n",            # extra="forbid"
+    ):
+        with pytest.raises(KonfigurationsFehler):
+            config_from_yaml(text)
+
+
 def test_example_codebuch_loads():
     cb = load_codebuch(CODEBUCH_YAML)
     assert isinstance(cb, Codebuch)

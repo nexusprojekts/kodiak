@@ -90,6 +90,18 @@ scope: {{ b.scope }} · coder_group: {{ b.coder_group }} · segment_set: {{ b.se
 {% endfor %}
 {% endfor %}
 
+{% if prompt_stabilitaet %}
+## {{ t("mb.stab.titel") }}
+
+{{ t("mb.stab.text", p=prompt_stabilitaet.p, n=prompt_stabilitaet.n) }}
+
+| {{ t("report.stab.spalte_modell") }} | {{ t("report.stab.spalte_variable") }} | {{ t("report.stab.spalte_alpha") }} | {{ t("report.stab.spalte_n") }} | {{ t("report.stab.spalte_varianten") }} |
+| --- | --- | --- | --- | --- |
+{% for r in prompt_stabilitaet.rows %}
+| {{ r.modell }} | {{ r.variable }} | {{ r.alpha }} | {{ r.n }} | {{ r.varianten }} |
+{% endfor %}
+{% endif %}
+
 ## {{ t("report.methode.h_invalid") }}
 
 | {{ t("report.spalte.coder") }} | {{ t("report.spalte.typ") }} | {{ t("report.spalte.n_valid") }} | {{ t("report.spalte.n_invalid") }} | {{ t("report.spalte.quote") }} |

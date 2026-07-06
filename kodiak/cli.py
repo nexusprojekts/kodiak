@@ -1,4 +1,4 @@
-"""CLI: init | import | segment | filter | code | pilot | review | analyze.
+"""CLI: init | import | segment | filter | code | pilot | review | analyze | stability.
 
 The command-line interface wires the pipeline together as thin adapters over
 :mod:`kodiak.workflow` (the shared orchestration layer that the Streamlit UI
@@ -32,8 +32,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from kodiak import workflow
-from kodiak.coding import CodingProgress
+from kodiak import stability, workflow
+from kodiak.coding import CodingProgress, estimate_cost
 from kodiak.config import (
     KodiakError,
     ProjectPaths,
@@ -240,6 +240,48 @@ def _make_progress_callback():
     return _progress
 
 
+def _print_cost_estimate(
+    config,
+    codebuch,
+    n_segments: int,
+    *,
+    force_mock: bool,
+    trotzdem: bool,
+) -> int | None:
+    """Print the pre-run cost estimate (plan §8.4) and enforce the cost limit.
+
+    Returns ``1`` to abort *before* the run when ``codierung.kostenlimit_eur`` is
+    set, the summed estimate exceeds it, and neither ``--trotzdem`` nor
+    ``--mock`` was passed (mock runs cost nothing and are never aborted).
+    Otherwise returns ``None`` and the caller proceeds. The estimate is computed
+    from the configured prices only — no provider is constructed here.
+    """
+    costs = estimate_cost(config, codebuch, n_segments)
+    print(t("cli.code.cost_header", n_segments=n_segments))
+    total = 0.0
+    for modell in config.aktive_modelle():
+        no_prices = (
+            modell.preis_prompt_eur_pro_1k is None
+            and modell.preis_completion_eur_pro_1k is None
+        )
+        if no_prices and modell.provider != "mock":
+            print(t("cli.code.cost_row_unknown", model=modell.name))
+        else:
+            eur = costs.get(modell.name, 0.0)
+            total += eur
+            print(t("cli.code.cost_row", model=modell.name, eur=f"{eur:.2f}"))
+    print(t("cli.code.cost_total", eur=f"{total:.2f}"))
+
+    limit = config.codierung.kostenlimit_eur
+    if limit is not None and total > limit and not trotzdem and not force_mock:
+        print(
+            t("cli.code.cost_limit_abort", eur=f"{total:.2f}", limit=limit),
+            file=sys.stderr,
+        )
+        return 1
+    return None
+
+
 def cmd_code(args: argparse.Namespace) -> int:
     """Code all segments with every active model (``--mock`` forces the mock)."""
     paths = _resolve_paths(args)
@@ -250,6 +292,18 @@ def cmd_code(args: argparse.Namespace) -> int:
 
     db = _open_db(paths)
     try:
+        # Pre-run cost estimate + hard cost-limit abort (plan §8.4). The worklist
+        # size mirrors the coding guard: relevant-only when the filter is active.
+        if config.relevanzfilter.aktiv:
+            n_segments = db.count_segments_by_relevance()["relevant"]
+        else:
+            n_segments = db.count_segments()
+        abort = _print_cost_estimate(
+            config, codebuch, n_segments, force_mock=args.mock, trotzdem=args.trotzdem
+        )
+        if abort is not None:
+            return abort
+
         result = workflow.run_code(
             db,
             config,
@@ -538,6 +592,126 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# stability (plan §8.9 — diagnostic inter-prompt reliability)
+# --------------------------------------------------------------------------- #
+def _print_stability_cost(
+    config, codebuch, n_sample: int, n_variants: int
+) -> None:
+    """Print a scaled pre-run cost estimate for the stability run (no abort).
+
+    Each of the ``n_variants`` prompt variants codes the ``n_sample`` subsample
+    once, so a per-model coding estimate is multiplied by the number of variants.
+    Priceless non-mock models show the unknown-price row. No cost-limit abort
+    here — the ``kostenlimit_eur`` runtime stop inside ``run_coding`` remains the
+    hard guarantee.
+    """
+    costs = estimate_cost(config, codebuch, n_sample)
+    print(t("cli.code.cost_header", n_segments=n_sample))
+    total = 0.0
+    for modell in config.aktive_modelle():
+        no_prices = (
+            modell.preis_prompt_eur_pro_1k is None
+            and modell.preis_completion_eur_pro_1k is None
+        )
+        if no_prices and modell.provider != "mock":
+            print(t("cli.code.cost_row_unknown", model=modell.name))
+        else:
+            eur = costs.get(modell.name, 0.0) * n_variants
+            total += eur
+            print(t("cli.code.cost_row", model=modell.name, eur=f"{eur:.2f}"))
+    print(t("cli.code.cost_total", eur=f"{total:.2f}"))
+
+
+def cmd_stability(args: argparse.Namespace) -> int:
+    """Prompt-stability module: code a subsample with paraphrased prompts."""
+    paths = _resolve_paths(args)
+    config = load_config(paths.config_yaml)
+    set_language(config.sprache)
+    codebuch = load_codebuch(paths.codebuch_yaml)
+    codebuch_raw = read_codebuch_raw(paths.codebuch_yaml)
+
+    db = _open_db(paths)
+    try:
+        n_variants = 1 + config.stabilitaet.paraphrasen
+        # Scaled pre-run estimate over the actual subsample size (skip when the
+        # run only generates the paraphrase file — nothing is coded then).
+        if not args.nur_erzeugen:
+            if config.relevanzfilter.aktiv:
+                n_avail = db.count_segments_by_relevance()["relevant"]
+            else:
+                n_avail = db.count_segments()
+            target = args.n if args.n is not None else config.stabilitaet.subsample_n
+            n_sample = min(target, n_avail) if n_avail else 0
+            _print_stability_cost(config, codebuch, n_sample, n_variants)
+
+        result = stability.run_stability(
+            db,
+            config,
+            codebuch,
+            codebuch_raw=codebuch_raw,
+            env=os.environ,
+            project_dir=paths.root,
+            ergebnisse=paths.ergebnisse,
+            n=args.n,
+            force_mock=args.mock,
+            nur_erzeugen=args.nur_erzeugen,
+            progress=_make_progress_callback(),
+            log_dir=paths.log,
+        )
+    finally:
+        db.close()
+
+    if not args.nur_erzeugen:
+        print()  # terminate the coding progress line
+
+    n_para = len(stability.load_paraphrases(result.paraphrase_path))
+    if result.generated:
+        print(
+            t(
+                "cli.stability.paraphrases_generated",
+                n=n_para,
+                pfad=result.paraphrase_path,
+            )
+        )
+    else:
+        print(
+            t("cli.stability.paraphrases_loaded", n=n_para, pfad=result.paraphrase_path)
+        )
+    if args.nur_erzeugen:
+        return 0
+
+    print(
+        t("cli.stability.sample_info", n=result.n_segments, v=len(result.varianten))
+    )
+    print(f"\n{t('cli.stability.result_header')}")
+    for model, per_var in result.alphas.items():
+        for variable, info in per_var.items():
+            if info["alpha"] is None:
+                print(
+                    t(
+                        "cli.stability.result_row_na",
+                        model=model,
+                        variable=variable,
+                        n_units=info["n_units"],
+                    )
+                )
+            else:
+                print(
+                    t(
+                        "cli.stability.result_row",
+                        model=model,
+                        variable=variable,
+                        alpha=f"{info['alpha']:.3f}",
+                        n_units=info["n_units"],
+                        n_varianten=info["n_varianten"],
+                    )
+                )
+    if result.json_path is not None:
+        print(f"\n{t('cli.stability.done', pfad=result.json_path)}")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # Parser + entry point
 # --------------------------------------------------------------------------- #
 def _add_project_options(parser: argparse.ArgumentParser) -> None:
@@ -583,6 +757,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_code = sub.add_parser("code", help=t("cli.args.code"))
     _add_project_options(p_code)
     p_code.add_argument("--mock", action="store_true", help=t("cli.args.mock"))
+    p_code.add_argument(
+        "--trotzdem", action="store_true", help=t("cli.args.trotzdem")
+    )
     p_code.set_defaults(func=cmd_code)
 
     p_pilot = sub.add_parser("pilot", help=t("cli.args.pilot"))
@@ -611,6 +788,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze = sub.add_parser("analyze", help=t("cli.args.analyze"))
     _add_project_options(p_analyze)
     p_analyze.set_defaults(func=cmd_analyze)
+
+    p_stability = sub.add_parser("stability", help=t("cli.stability.help"))
+    _add_project_options(p_stability)
+    p_stability.add_argument("--mock", action="store_true", help=t("cli.args.mock"))
+    p_stability.add_argument(
+        "--n", type=int, default=None, help=t("cli.args.stability_n")
+    )
+    p_stability.add_argument(
+        "--nur-erzeugen",
+        dest="nur_erzeugen",
+        action="store_true",
+        help=t("cli.args.nur_erzeugen"),
+    )
+    p_stability.set_defaults(func=cmd_stability)
 
     return parser
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from kodiak import workflow
+from kodiak import stability, workflow
 from kodiak.config import (
     RELEVANZ_VARIABLE,
     AuswertungConfig,
@@ -33,6 +33,7 @@ from kodiak.config import (
 )
 from kodiak.db import Database
 from kodiak.i18n import t
+from kodiak.prompts import render_template_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = REPO_ROOT / "examples"
@@ -1463,5 +1464,98 @@ def test_run_pilot_filter_ausstehend_and_relevant_only(tmp_path):
         # The pilot sample is drawn from the relevant population only.
         assert set(result.sample_ids) <= relevant_ids
         assert len(result.sample_ids) == 6
+    finally:
+        db.close()
+
+
+# --------------------------------------------------------------------------- #
+# M5 — prompt-stability integration into run_analyze + fallback hardening
+# --------------------------------------------------------------------------- #
+def test_run_analyze_includes_stability_when_present(tmp_path):
+    db, codebuch, raw = _coded_project(tmp_path, _config())
+    config = _config()
+    erg = tmp_path / "ergebnisse"
+    try:
+        # A stability run writes ergebnisse/stabilitaet.json (+ paraphrase file).
+        stab = stability.run_stability(
+            db, config, codebuch, codebuch_raw=raw, env={},
+            project_dir=tmp_path, ergebnisse=erg, n=6, force_mock=True,
+        )
+        assert stab.json_path is not None and stab.json_path.exists()
+
+        result = workflow.run_analyze(
+            db, config, codebuch, codebuch_raw=raw, ergebnisse=erg,
+            project_dir=tmp_path,
+        )
+        # Analyze reports on the MAIN prompt version, never a paraphrase one.
+        assert result.prompt_version_id == db.latest_prompt_version_id(
+            template_text=render_template_text()
+        )
+        assert result.used_fallback_version is False
+
+        # reliabilitaet.json embeds the stability payload verbatim.
+        summary = json.loads((erg / "reliabilitaet.json").read_text("utf-8"))
+        assert "prompt_stabilitaet" in summary
+        file_payload = json.loads(stab.json_path.read_text("utf-8"))
+        assert summary["prompt_stabilitaet"] == file_payload
+
+        # Both rendered reports show the diagnostic section.
+        html = (erg / "reliabilitaet.html").read_text("utf-8")
+        assert t("report.stab.titel") in html
+        md = (erg / "methodenbericht.md").read_text("utf-8")
+        assert t("mb.stab.titel") in md
+
+        # Exports contain only the main-pv codings, never a paraphrase-pv row.
+        # 20 segments x 2 coders x 2 variables = 80.
+        ds = pd.read_csv(erg / "datensatz.csv", dtype=str, keep_default_na=False)
+        assert len(ds) == 80
+    finally:
+        db.close()
+
+
+def test_run_analyze_without_stability_has_no_section(tmp_path):
+    db, codebuch, raw = _coded_project(tmp_path, _config())
+    config = _config()
+    erg = tmp_path / "ergebnisse"
+    try:
+        workflow.run_analyze(
+            db, config, codebuch, codebuch_raw=raw, ergebnisse=erg,
+            project_dir=tmp_path,
+        )
+        summary = json.loads((erg / "reliabilitaet.json").read_text("utf-8"))
+        assert "prompt_stabilitaet" not in summary
+        assert t("report.stab.titel") not in (erg / "reliabilitaet.html").read_text("utf-8")
+        assert t("mb.stab.titel") not in (erg / "methodenbericht.md").read_text("utf-8")
+    finally:
+        db.close()
+
+
+def test_analyze_fallback_skips_paraphrase_versions(tmp_path):
+    """A hash-mismatch analyze must fall back to the main pv, not a paraphrase pv."""
+    db, codebuch, raw = _coded_project(tmp_path, _config())
+    config = _config()
+    erg = tmp_path / "ergebnisse"
+    try:
+        main_pv = db.latest_prompt_version_id()
+        # Stability creates paraphrase prompt versions that are strictly newer.
+        stability.run_stability(
+            db, config, codebuch, codebuch_raw=raw, env={},
+            project_dir=tmp_path, ergebnisse=erg, n=6, force_mock=True,
+        )
+        assert db.latest_prompt_version_id() > main_pv  # a paraphrase pv is newest
+        # Scoped lookup ignores paraphrase versions -> the main pv.
+        assert db.latest_prompt_version_id(
+            template_text=render_template_text()
+        ) == main_pv
+
+        # Analyze against a DIFFERENT codebook text (hash mismatch) -> fallback.
+        other_raw = raw + "\n# a comment that changes the codebook hash\n"
+        result = workflow.run_analyze(
+            db, config, codebuch, codebuch_raw=other_raw, ergebnisse=erg,
+            project_dir=tmp_path,
+        )
+        assert result.used_fallback_version is True
+        # The fallback is the MAIN pv, never one of the paraphrase versions.
+        assert result.prompt_version_id == main_pv
     finally:
         db.close()

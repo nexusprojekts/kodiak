@@ -777,6 +777,119 @@ def test_methods_report_no_timeseries(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# Prompt-stability section (M5, plan §8.9) — reliability HTML + methods report
+# --------------------------------------------------------------------------- #
+def _stab_payload() -> dict:
+    """A ``stabilitaet.json``-shaped payload (one alpha=1.0, one undefined)."""
+    return {
+        "seed": 12345,
+        "n_segmente": 6,
+        "n_paraphrasen": 5,
+        "varianten": [{"label": f"v{i}"} for i in range(6)],
+        "modelle": {
+            "modell-alpha": {
+                "haltung": {
+                    "alpha": 1.0,
+                    "n_units": 6,
+                    "n_varianten": 6,
+                    "messniveau": "ordinal",
+                },
+                "fokus": {
+                    "alpha": None,
+                    "n_units": 6,
+                    "n_varianten": 6,
+                    "messniveau": "nominal",
+                },
+            }
+        },
+    }
+
+
+def test_reliability_stability_section(tmp_path):
+    i18n.set_language("en")
+    out = tmp_path / "ergebnisse" / "reliabilitaet.html"
+    render_reliability_report(
+        config=_config(),
+        codebuch=_codebuch(),
+        blocks=[ReliabilityBlock(titel="B", hinweis=None, report=_alpha_report())],
+        confusion=[],
+        coder_stats=[
+            {"coder_id": 1, "name": "modell-alpha", "type": "llm",
+             "n_valid": 9, "n_invalid": 1}
+        ],
+        n_segments=6,
+        prompt_version_hash="deadbeefcafef00d",
+        warnings=[],
+        fn_hint=False,
+        fn_schaetzung=None,
+        prompt_stabilitaet=_stab_payload(),
+        out_path=out,
+    )
+    html = out.read_text(encoding="utf-8")
+    assert i18n.t("report.stab.titel") in html
+    # The disclaimer note renders (autoescape mangles ' and &, so match a safe
+    # substring); it must frame the section as diagnostic inter-prompt reliability.
+    assert "inter-prompt reliability" in html
+    assert "Diagnostic only" in html
+    # Meta line (6 variants = original + 5 paraphrases, 6 segments, seed 12345).
+    assert i18n.t("report.stab.meta", v=6, p=5, n=6, seed=12345) in html
+    # Column headers + values: alpha 1.000 and the en-dash for the undefined one.
+    assert i18n.t("report.stab.spalte_alpha") in html
+    assert "1.000" in html
+    assert EN_DASH in html
+
+
+def test_reliability_no_stability_section_when_absent(tmp_path):
+    # The shared helper never passes prompt_stabilitaet -> default None -> no section.
+    html = _reliability_html(tmp_path)
+    assert i18n.t("report.stab.titel") not in html
+
+
+def test_methods_report_stability_section(tmp_path):
+    db, pv = _methods_project(tmp_path)
+    i18n.set_language("en")
+    summary = _methods_summary(pv)
+    summary["prompt_stabilitaet"] = _stab_payload()
+    path = render_methods_report(
+        db,
+        _methods_config("en"),
+        _codebuch(),
+        prompt_version_id=pv,
+        analyze_summary=summary,
+        sample_info=SAMPLE_METHODS,
+        fn_schaetzung=dict(FN_METHODS),
+        zeitreihe_pfad=None,
+        out_dir=tmp_path,
+    )
+    db.close()
+    md = path.read_text(encoding="utf-8")
+    assert i18n.t("mb.stab.titel") in md
+    assert i18n.t("mb.stab.text", p=5, n=6) in md
+    # Table headers reused from the report.stab.* group + alpha value.
+    assert i18n.t("report.stab.spalte_varianten") in md
+    assert "1.000" in md
+
+
+def test_methods_report_no_stability_when_absent(tmp_path):
+    db, pv = _methods_project(tmp_path)
+    i18n.set_language("en")
+    path = render_methods_report(
+        db,
+        _methods_config("en"),
+        _codebuch(),
+        prompt_version_id=pv,
+        analyze_summary=_methods_summary(pv),  # no prompt_stabilitaet key
+        sample_info=SAMPLE_METHODS,
+        fn_schaetzung=dict(FN_METHODS),
+        zeitreihe_pfad=None,
+        out_dir=tmp_path,
+    )
+    db.close()
+    md = path.read_text(encoding="utf-8")
+    assert i18n.t("mb.stab.titel") not in md
+
+
+# --------------------------------------------------------------------------- #
 # slugify
 # --------------------------------------------------------------------------- #
 def test_slugify_cases():

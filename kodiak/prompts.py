@@ -129,10 +129,17 @@ def _render_codebuch(codebuch: Codebuch) -> str:
 # --------------------------------------------------------------------------- #
 # Prompt building
 # --------------------------------------------------------------------------- #
-def build_system_prompt(codebuch: Codebuch) -> str:
-    """Assemble the system prompt from the skeleton and the codebook."""
+def build_system_prompt(codebuch: Codebuch, *, template: str | None = None) -> str:
+    """Assemble the system prompt from the skeleton and the codebook.
+
+    ``template`` defaults to :data:`SYSTEM_TEMPLATE`; the prompt-stability module
+    (plan §8.9) passes a paraphrased scaffold with the same three format slots
+    (``{kontext}``/``{codebuch}``/``{schema}``). The filled-in content is
+    identical either way — only the surrounding prose differs.
+    """
+    scaffold = SYSTEM_TEMPLATE if template is None else template
     kontext = codebuch.kontext.strip() or "(kein zusätzlicher Kontext angegeben)"
-    return SYSTEM_TEMPLATE.format(
+    return scaffold.format(
         kontext=kontext,
         codebuch=_render_codebuch(codebuch),
         schema=_SCHEMA_DESCRIPTION,
@@ -187,10 +194,15 @@ def build_prompt(
     titel: str | None = None,
     datum: str | None = None,
     umgebung: str | None = None,
+    template: str | None = None,
 ) -> Prompt:
-    """Build the full system+user :class:`Prompt` for one segment."""
+    """Build the full system+user :class:`Prompt` for one segment.
+
+    ``template`` is forwarded to :func:`build_system_prompt` (default skeleton
+    when ``None``); the user prompt is unaffected.
+    """
     return Prompt(
-        system=build_system_prompt(codebuch),
+        system=build_system_prompt(codebuch, template=template),
         user=build_user_prompt(
             segment_text,
             titel=titel,

@@ -128,6 +128,10 @@ def _run_controls(
     result = holder.get("result")
     if result is not None:
         st.session_state[_RESULT_KEY] = result
+        # Rerun once so the finished result renders on a clean pass — otherwise
+        # the "Pilot running…" banner drawn above the poll loop lingers together
+        # with the results on the completing run (there is no rerun after it).
+        st.rerun()
 
 
 def _start_pilot_thread(

@@ -336,6 +336,42 @@ def test_export_timeseries_keine_writes_nothing(tmp_path):
     )
     assert path is None
     assert warnungen == []
-    # The file must be ABSENT, not merely skipped.
+    # The file must be ABSENT, not merely skipped (CSV and Parquet).
     assert not (out_dir / "zeitreihe.csv").exists()
+    assert not (out_dir / "zeitreihe.parquet").exists()
+    db.close()
+
+
+# --------------------------------------------------------------------------- #
+# Parquet twin (plan §8.8)
+# --------------------------------------------------------------------------- #
+def test_export_timeseries_writes_parquet_when_monat(tmp_path):
+    db, cb, pv, _ = _build_ts_db(tmp_path)
+    out_dir = tmp_path / "ergebnisse"
+    path, _ = export_timeseries(
+        db, _cfg(zeiteinheit="monat"), cb,
+        prompt_version_id=pv, project_dir=tmp_path, out_dir=out_dir,
+    )
+    # The returned path stays the CSV; a Parquet twin sits next to it.
+    assert path.name == "zeitreihe.csv"
+    pq_path = out_dir / "zeitreihe.parquet"
+    assert pq_path.exists()
+
+    pq = pd.read_parquet(pq_path)
+    csv = pd.read_csv(path, encoding="utf-8")
+    assert list(pq.columns) == list(csv.columns)
+    assert list(pq["zeiteinheit"]) == ["2024-01", "2024-02"]
+    # Numeric consensus values survive the Parquet round-trip.
+    assert pq.set_index("zeiteinheit")["haltung_mittelwert"]["2024-01"] == 1.0
+    db.close()
+
+
+def test_export_timeseries_keine_writes_no_parquet(tmp_path):
+    db, cb, pv, _ = _build_ts_db(tmp_path)
+    out_dir = tmp_path / "ergebnisse"
+    export_timeseries(
+        db, _cfg(zeiteinheit="keine"), cb,
+        prompt_version_id=pv, project_dir=tmp_path, out_dir=out_dir,
+    )
+    assert not (out_dir / "zeitreihe.parquet").exists()
     db.close()

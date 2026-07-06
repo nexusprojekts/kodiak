@@ -2,8 +2,8 @@
 
 Re-exports the registry primitives from :mod:`kodiak.importers.base` and imports
 the concrete importer modules so their ``@register_importer`` decorators run at
-package import time. Only the M1 importer (``generic_csv``) is imported here;
-``txt_folder`` / ``docx_folder`` / ``bundestag_opendata`` are M4/M5.
+package import time: ``generic_csv`` (M1), ``bundestag_opendata`` (M4) and the
+folder importers ``txt_folder`` / ``docx_folder`` (M5).
 """
 
 from kodiak.importers.base import (
@@ -17,6 +17,8 @@ from kodiak.importers.base import (
 )
 from kodiak.importers import generic_csv  # noqa: F401  (registers "generic_csv")
 from kodiak.importers import bundestag_opendata  # noqa: F401  (registers "bundestag_opendata")
+from kodiak.importers import txt_folder  # noqa: F401  (registers "txt_folder")
+from kodiak.importers import docx_folder  # noqa: F401  (registers "docx_folder")
 
 __all__ = [
     "Document",

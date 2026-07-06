@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using these metadata."
+title: "kodiak: LLM-assisted qualitative mass content analysis with reliability control"
+abstract: >-
+  kodiak is a local, open-source tool for LLM-assisted qualitative mass content
+  analysis. Large text corpora are coded in parallel by multiple LLMs following a
+  codebook (any OpenAI-compatible API plus Ollama). Every coding is validated
+  against verbatim quote evidence, intercoder reliability is computed as
+  Krippendorff's alpha (including against a manual human countersample), and the
+  tool exports documented datasets together with HTML reports.
+type: software
+authors:
+  - family-names: Schmidt
+    given-names: Noah
+  - family-names: Diehl
+    given-names: Yannick
+license: MIT
+repository-code: "https://github.com/nexusprojekts/kodiak"
+version: 0.1.0
+date-released: "2026-07-06"
+keywords:
+  - qualitative content analysis
+  - large language models
+  - Krippendorff's alpha
+  - intercoder reliability
+  - computational social science
+  - text analysis

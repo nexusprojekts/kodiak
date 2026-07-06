@@ -1864,6 +1864,233 @@ CATALOG: dict[str, dict[str, str]] = {
         "en": "API-hosted models can be changed or shut down without notice; for publication-critical runs prefer open, locally versioned models and keep a validated open-weight backup model.",
         "de": "API-Modelle können unangekündigt verändert oder abgeschaltet werden; für publikationskritische Läufe offene, lokal versionierte Modelle bevorzugen und ein mitvalidiertes Open-Weight-Backup-Modell pflegen.",
     },
+
+    # =====================================================================
+    # GROUP E — M5 strings (M5_CONTRACT §7, verbatim)
+    # =====================================================================
+
+    # --- cli.py: cmd_code pre-run cost estimate (WP-C, §2.2) --------------
+    "cli.code.cost_header": {
+        "en": "Estimated cost before start ({n_segments} segments):",
+        "de": "Geschätzte Kosten vor dem Start ({n_segments} Segmente):",
+    },
+    "cli.code.cost_row": {
+        "en": "  {model}: ~{eur} EUR",
+        "de": "  {model}: ~{eur} EUR",
+    },
+    "cli.code.cost_row_unknown": {
+        "en": "  {model}: unknown (no prices configured)",
+        "de": "  {model}: unbekannt (keine Preise konfiguriert)",
+    },
+    "cli.code.cost_total": {
+        "en": "  Total: ~{eur} EUR",
+        "de": "  Gesamt: ~{eur} EUR",
+    },
+    "cli.args.trotzdem": {
+        "en": "Start even if the estimated cost exceeds the cost limit",
+        "de": "Auch starten, wenn die geschätzten Kosten das Kostenlimit überschreiten",
+    },
+    "cli.code.cost_limit_abort": {
+        "en": "Estimated cost (~{eur} EUR) exceeds the cost limit ({limit} EUR). Raise codierung.kostenlimit_eur in config.yaml or run with --trotzdem.",
+        "de": "Geschätzte Kosten (~{eur} EUR) überschreiten das Kostenlimit ({limit} EUR). Erhöhe codierung.kostenlimit_eur in config.yaml oder starte mit --trotzdem.",
+    },
+
+    # --- importers/txt_folder.py + docx_folder.py (WP-A, §1) --------------
+    "error.folder_import.ordner_fehlt": {
+        "en": "Folder not found: {pfad}",
+        "de": "Ordner nicht gefunden: {pfad}",
+    },
+    "error.folder_import.keine_dateien": {
+        "en": "No files matching '{muster}' found in {pfad}",
+        "de": "Keine Dateien mit Muster '{muster}' in {pfad} gefunden",
+    },
+    "error.folder_import.lesefehler": {
+        "en": "Could not read {datei}: {grund}",
+        "de": "Datei {datei} konnte nicht gelesen werden: {grund}",
+    },
+    "error.folder_import.metadaten_fehlt": {
+        "en": "Metadata CSV not found: {pfad}",
+        "de": "Metadaten-CSV nicht gefunden: {pfad}",
+    },
+    "error.folder_import.metadaten_spalte_fehlt": {
+        "en": "Metadata CSV {datei} is missing the required column '{spalte}'",
+        "de": "In der Metadaten-CSV {datei} fehlt die Pflichtspalte '{spalte}'",
+    },
+    "error.folder_import.datum_ungueltig": {
+        "en": "Invalid date '{wert}' for {datei} (expected YYYY-MM-DD)",
+        "de": "Ungültiges Datum '{wert}' für {datei} (erwartet JJJJ-MM-TT)",
+    },
+    "error.folder_import.regex_ungueltig": {
+        "en": "datum_regex must contain the named groups 'jahr', 'monat' and 'tag': {regex}",
+        "de": "datum_regex muss die benannten Gruppen 'jahr', 'monat' und 'tag' enthalten: {regex}",
+    },
+    # Wizard step-2 importer captions (consumed by forms.py alongside
+    # ui.wizard.step2.importer_generic_csv; named to match that pattern, NOT
+    # the §7 draft's ui.wizard.importer_desc_* — see WP-I report).
+    "ui.wizard.step2.importer_txt_folder": {
+        "en": "Text files from a folder — one file per document",
+        "de": "Textdateien aus einem Ordner — eine Datei pro Dokument",
+    },
+    "ui.wizard.step2.importer_docx_folder": {
+        "en": "Word documents (.docx) from a folder — one file per document",
+        "de": "Word-Dokumente (.docx) aus einem Ordner — eine Datei pro Dokument",
+    },
+
+    # --- cli.py: stability subcommand (WP-B1, §4.5) -----------------------
+    "cli.stability.help": {
+        "en": "Prompt stability module: code a subsample with paraphrased prompts (diagnostic)",
+        "de": "Prompt-Stabilitätsmodul: codiert ein Subsample mit paraphrasierten Prompts (diagnostisch)",
+    },
+    "cli.args.stability_n": {
+        "en": "Subsample size (default: stabilitaet.subsample_n)",
+        "de": "Größe des Subsamples (Default: stabilitaet.subsample_n)",
+    },
+    "cli.args.nur_erzeugen": {
+        "en": "Only generate the paraphrase file, do not code",
+        "de": "Nur die Paraphrasen-Datei erzeugen, nicht codieren",
+    },
+    "cli.stability.paraphrases_generated": {
+        "en": "Generated {n} paraphrases -> {pfad} (editable; re-run to use edited versions)",
+        "de": "{n} Paraphrasen erzeugt -> {pfad} (editierbar; erneut ausführen, um bearbeitete Fassungen zu nutzen)",
+    },
+    "cli.stability.paraphrases_loaded": {
+        "en": "Loaded {n} paraphrases from {pfad}",
+        "de": "{n} Paraphrasen aus {pfad} geladen",
+    },
+    "cli.stability.sample_info": {
+        "en": "Coding a subsample of {n} segments with {v} prompt variants per model",
+        "de": "Codiere Subsample von {n} Segmenten mit {v} Prompt-Varianten je Modell",
+    },
+    "cli.stability.result_header": {
+        "en": "Inter-prompt reliability (diagnostic, not a validity claim):",
+        "de": "Inter-Prompt-Reliabilität (diagnostisch, kein Validitätsnachweis):",
+    },
+    "cli.stability.result_row": {
+        "en": "  {model} / {variable}: alpha={alpha} (n={n_units}, variants={n_varianten})",
+        "de": "  {model} / {variable}: Alpha={alpha} (n={n_units}, Varianten={n_varianten})",
+    },
+    "cli.stability.result_row_na": {
+        "en": "  {model} / {variable}: alpha not computable (n={n_units})",
+        "de": "  {model} / {variable}: Alpha nicht berechenbar (n={n_units})",
+    },
+    "cli.stability.done": {
+        "en": "Stability results written to {pfad}",
+        "de": "Stabilitätsergebnisse geschrieben nach {pfad}",
+    },
+
+    # --- stability errors (WP-B1, §4.3) -----------------------------------
+    "error.stability.keine_segmente": {
+        "en": "No segments available for the stability subsample. Run import and segment first; with an active relevance filter, run filter first.",
+        "de": "Keine Segmente für das Stabilitäts-Subsample verfügbar. Erst import und segment ausführen; bei aktivem Relevanzfilter zuerst filter.",
+    },
+    # Note: {{kontext}} / {{codebuch}} / {{schema}} are literal placeholder
+    # names shown to the user — doubled so str.format renders single braces.
+    "error.stability.paraphrase_ungueltig": {
+        "en": "Paraphrase {index} is invalid: it must contain the placeholders {{kontext}}, {{codebuch}} and {{schema}} exactly once each",
+        "de": "Paraphrase {index} ist ungültig: sie muss die Platzhalter {{kontext}}, {{codebuch}} und {{schema}} jeweils genau einmal enthalten",
+    },
+    "error.stability.erzeugung_fehlgeschlagen": {
+        "en": "Paraphrase generation failed: {grund}",
+        "de": "Paraphrasen-Erzeugung fehlgeschlagen: {grund}",
+    },
+    "error.stability.datei_ungueltig": {
+        "en": "Paraphrase file {pfad} is invalid: {grund}",
+        "de": "Paraphrasen-Datei {pfad} ist ungültig: {grund}",
+    },
+
+    # --- stability in reliability report (WP-B1, §4.4) --------------------
+    "report.stab.titel": {
+        "en": "Prompt stability (diagnostic)",
+        "de": "Prompt-Stabilität (diagnostisch)",
+    },
+    "report.stab.hinweis": {
+        "en": "Krippendorff's alpha across prompt paraphrases (inter-prompt reliability, cf. Barrie, Palaiologou & Törnberg 2024). Diagnostic only — not evidence of validity or of the reliability of the coded data.",
+        "de": "Krippendorff's Alpha über Prompt-Paraphrasen (Inter-Prompt-Reliabilität, vgl. Barrie, Palaiologou & Törnberg 2024). Rein diagnostisch — kein Nachweis von Validität oder Reliabilität der codierten Daten.",
+    },
+    "report.stab.meta": {
+        "en": "{v} prompt variants (original + {p} paraphrases), subsample of {n} segments, seed {seed}.",
+        "de": "{v} Prompt-Varianten (Original + {p} Paraphrasen), Subsample von {n} Segmenten, Seed {seed}.",
+    },
+    "report.stab.spalte_modell": {"en": "Model", "de": "Modell"},
+    "report.stab.spalte_variable": {"en": "Variable", "de": "Variable"},
+    "report.stab.spalte_alpha": {
+        "en": "Alpha (across prompts)",
+        "de": "Alpha (über Prompts)",
+    },
+    "report.stab.spalte_n": {"en": "n segments", "de": "n Segmente"},
+    "report.stab.spalte_varianten": {"en": "Prompt variants", "de": "Prompt-Varianten"},
+
+    # --- stability in methods report (WP-B1, §4.4) ------------------------
+    # NB: the methodenbericht template uses the report.methode.* prefix; these
+    # mb.stab.* keys are kept as specified in §7 (reported to WP-B1).
+    "mb.stab.titel": {
+        "en": "Prompt stability (diagnostic)",
+        "de": "Prompt-Stabilität (diagnostisch)",
+    },
+    "mb.stab.text": {
+        "en": "The system prompt scaffold was paraphrased {p} times (codebook definitions, categories, distinction rules and anchor examples unchanged verbatim). A random subsample of {n} segments was coded with each prompt variant by every active model; Krippendorff's alpha across the variants measures inter-prompt reliability (Barrie, Palaiologou & Törnberg 2024). These values are diagnostic and are not evidence of validity or of the reliability of the coded data.",
+        "de": "Das System-Prompt-Gerüst wurde {p}-mal paraphrasiert (Codebuch-Definitionen, Kategorien, Abgrenzungsregeln und Ankerbeispiele blieben wörtlich unverändert). Ein Zufalls-Subsample von {n} Segmenten wurde mit jeder Prompt-Variante von jedem aktiven Modell codiert; Krippendorff's Alpha über die Varianten misst die Inter-Prompt-Reliabilität (Barrie, Palaiologou & Törnberg 2024). Diese Werte sind diagnostisch und kein Nachweis von Validität oder Reliabilität der codierten Daten.",
+    },
+
+    # --- ui/advanced.py: "Advanced" page (WP-B2, §5) ----------------------
+    "ui.sidebar.nav_advanced": {"en": "Advanced", "de": "Erweitert"},
+    "ui.pages.advanced": {"en": "Advanced", "de": "Erweitert"},
+    "ui.advanced.title": {"en": "Advanced", "de": "Erweitert"},
+    "ui.advanced.stab_titel": {
+        "en": "Prompt stability module",
+        "de": "Prompt-Stabilitätsmodul",
+    },
+    "ui.advanced.stab_intro": {
+        "en": "Codes a random subsample with paraphrased system prompts and computes Krippendorff's alpha across the paraphrases (inter-prompt reliability). Diagnostic only — not part of the standard workflow and not a validity claim. Codebook definitions, categories, distinction rules and anchor examples stay verbatim.",
+        "de": "Codiert ein Zufalls-Subsample mit paraphrasierten System-Prompts und berechnet Krippendorff's Alpha über die Paraphrasen (Inter-Prompt-Reliabilität). Rein diagnostisch — kein Teil des Standard-Workflows und kein Validitätsnachweis. Codebuch-Definitionen, Kategorien, Abgrenzungsregeln und Ankerbeispiele bleiben wörtlich unverändert.",
+    },
+    "ui.advanced.stab_n_label": {"en": "Subsample size", "de": "Subsample-Größe"},
+    "ui.advanced.stab_mock": {
+        "en": "Use mock LLM (test run)",
+        "de": "Mock-LLM verwenden (Testlauf)",
+    },
+    "ui.advanced.stab_generate": {
+        "en": "Generate paraphrases",
+        "de": "Paraphrasen erzeugen",
+    },
+    "ui.advanced.stab_regenerate": {
+        "en": "Regenerate paraphrases",
+        "de": "Paraphrasen neu erzeugen",
+    },
+    "ui.advanced.stab_paraphrase_label": {
+        "en": "Paraphrase {i}",
+        "de": "Paraphrase {i}",
+    },
+    "ui.advanced.stab_save": {"en": "Save paraphrases", "de": "Paraphrasen speichern"},
+    "ui.advanced.stab_saved": {
+        "en": "Paraphrases saved to {pfad}",
+        "de": "Paraphrasen gespeichert unter {pfad}",
+    },
+    "ui.advanced.stab_start": {
+        "en": "Start stability run",
+        "de": "Stabilitätslauf starten",
+    },
+    "ui.advanced.stab_running": {
+        "en": "Stability run in progress ...",
+        "de": "Stabilitätslauf läuft ...",
+    },
+    "ui.advanced.stab_done": {
+        "en": "Stability run finished. Results appear in the reliability report after the next analyze run.",
+        "de": "Stabilitätslauf abgeschlossen. Die Ergebnisse erscheinen nach dem nächsten Analyze-Lauf im Reliabilitätsbericht.",
+    },
+    "ui.advanced.stab_result_titel": {
+        "en": "Inter-prompt reliability (diagnostic)",
+        "de": "Inter-Prompt-Reliabilität (diagnostisch)",
+    },
+    "ui.advanced.stab_no_paraphrases": {
+        "en": "No paraphrase file yet — generate paraphrases first.",
+        "de": "Noch keine Paraphrasen-Datei — erzeuge zuerst Paraphrasen.",
+    },
+    # {{kontext}} / {{codebuch}} / {{schema}} are literal, doubled for format().
+    "ui.advanced.stab_edit_hint": {
+        "en": "You can edit the paraphrases before the run; the placeholders {{kontext}}, {{codebuch}} and {{schema}} must remain.",
+        "de": "Die Paraphrasen können vor dem Lauf bearbeitet werden; die Platzhalter {{kontext}}, {{codebuch}} und {{schema}} müssen erhalten bleiben.",
+    },
 }
 
 
