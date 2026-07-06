@@ -327,6 +327,52 @@ def test_export_long_excludes_relevanz(tmp_path):
     db.close()
 
 
+def test_export_wide_konsens_is_llm_only(tmp_path):
+    """F04/F26: a human vote on a real variable must not move konsens__<var>.
+
+    konsens__<var> is computed over the LLM coders only (mirroring the time
+    series / aggregate._consensus_per_segment); a human countersample coding
+    renders as its own per-coder column but never enters the consensus.
+    """
+    from kodiak import aggregate
+
+    db, codebuch, pv = _build_db(tmp_path, with_dates=True)
+    human = db.get_or_create_coder(type="human", name="anna")
+    run_h = db.create_run(coder_id=human, prompt_version_id=pv)
+
+    def hcode(seg, variable, value):
+        db.insert_coding(
+            segment_id=seg, coder_id=human, run_id=run_h, prompt_version_id=pv,
+            variable=variable, value=value, quotes=[], rationale=None,
+            raw_response="", valid=True, error=None,
+        )
+
+    # seg2 LLMs: haltung 0/2 -> LLM-only median "1". A human 2 would push a
+    # contaminated median to "2".
+    hcode(2, "haltung", "2")
+    # seg1 LLMs: fokus produktivitaet/soziales (tie). A human "soziales" would
+    # break the tie to a unique consensus if it leaked in.
+    hcode(1, "fokus", "soziales")
+
+    path = export_wide(db, codebuch, prompt_version_id=pv, out_dir=tmp_path / "e")
+    df = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8")
+
+    row2 = df[df["segment_id"] == "2"].iloc[0]
+    assert row2["konsens__haltung"] == "1"  # LLM-only median, not the human's 2
+    row1 = df[df["segment_id"] == "1"].iloc[0]
+    assert row1["konsens_eindeutig__fokus"] == "False"  # human vote did not break the tie
+
+    # Matches the time-series consensus population exactly.
+    cons = aggregate._consensus_per_segment(db, codebuch, prompt_version_id=pv)
+    assert cons.get((2, "haltung")) == "1"
+    assert (1, "fokus") not in cons  # ambiguous -> dropped in both
+
+    # The human per-coder columns still render with the human's own values.
+    assert "anna__haltung" in df.columns
+    assert row2["anna__haltung"] == "2"
+    db.close()
+
+
 def test_export_wide_excludes_relevanz(tmp_path):
     db, codebuch, pv = _build_db(tmp_path, with_dates=True)
     _add_relevanz_coding(db, pv, segment_id=1)

@@ -103,9 +103,49 @@ def list_projects(cwd: Path | None = None) -> list[str]:
     return sorted(names)
 
 
+# Session-key prefixes owned by the section forms (wizard "wiz_", settings
+# "settings_"), the blind-coding page ("review_") and the advanced-page
+# paraphrase editors ("adv_stab_para_"). Struct/widget keys under these are
+# namespaced only by these constants, never by project, so they must be dropped
+# on a project switch — otherwise a form shows (and can save) the previously
+# open project's data into the new one (config corruption).
+_PROJECT_SCOPED_PREFIXES = ("wiz_", "settings_", "review_", "adv_stab_para_")
+# Finished per-project page results (not the live run bags, which are project-
+# tagged and guarded where they are read, so a background run survives a switch).
+_PROJECT_SCOPED_KEYS = ("pilot_result", "adv_stab_result")
+
+
+def clear_project_state() -> None:
+    """Drop all project-scoped session state (forms, positions, page results).
+
+    Called whenever the active project changes (a real switch or the "new
+    project" sentinel) so no form draft, card position, review comment or page
+    result bleeds from the previously open project into the next one. The
+    session-scoped ``labels_gesehen`` blindness flag and the ``sprache_override``
+    language choice are deliberately preserved (M3 / ENTSCHEIDUNGEN 2026-07-06),
+    as are the project-tagged background run bags (``code_run`` etc.).
+    """
+    session = _session()
+    stale = [
+        k
+        for k in list(session)
+        if str(k).startswith(_PROJECT_SCOPED_PREFIXES) or k in _PROJECT_SCOPED_KEYS
+    ]
+    for k in stale:
+        del session[k]
+
+
 def set_project(name: str) -> None:
-    """Select ``name`` as the active project (stored in the session)."""
-    _session()[_PROJEKT_KEY] = name
+    """Select ``name`` as the active project (stored in the session).
+
+    When the selection actually changes, all project-scoped session state is
+    cleared first (see :func:`clear_project_state`) so no form/position/result
+    from the previously open project bleeds into the newly selected one.
+    """
+    session = _session()
+    if session.get(_PROJEKT_KEY) != name:
+        clear_project_state()
+    session[_PROJEKT_KEY] = name
 
 
 def get_paths(cwd: Path | None = None) -> ProjectPaths | None:
@@ -254,34 +294,48 @@ def apply_language(config: Config | None) -> None:
 
 
 def language_switcher(paths: ProjectPaths | None, config: Config | None) -> None:
-    """Render the sidebar language selectbox and apply a change immediately.
+    """Render the sidebar language selectbox and persist a *genuine* change.
 
-    With an open project the change is persisted to ``config.sprache`` via
-    ``save_config`` (config keys stay stable — only the language flips). Without
-    a project the choice is remembered as a session override. Either way the
-    active language is set and the script reruns so the whole UI re-renders in
-    the new language.
+    With an open project a user-driven change is persisted to ``config.sprache``
+    via ``save_config`` (config keys stay stable — only the language flips);
+    without a project the choice is remembered as a session override. Either way
+    the active language is set and Streamlit reruns so the UI re-renders.
+
+    The widget is seeded before rendering to the language ``apply_language`` just
+    resolved, so opening or switching projects never leaves a stale keyed value
+    that would look like a user change and silently rewrite the newly opened
+    project's ``config.sprache``. Persistence lives in an ``on_change`` callback,
+    which fires only on a real user interaction (programmatic session-state
+    assignment does not trigger it).
     """
     options = list(SUPPORTED_LANGUAGES)
     labels = {
         "en": t("ui.common.lang_en"),
         "de": t("ui.common.lang_de"),
     }
+    session = _session()
     current = get_language()
-    index = options.index(current) if current in options else 0
-    choice = st.sidebar.selectbox(
+    # Seed the widget to the resolved language when they diverge (project open/
+    # switch) so the keyed value never masquerades as a user change.
+    if session.get("ui_language_switcher") != current:
+        session["ui_language_switcher"] = current
+
+    def _on_change() -> None:
+        choice = _session().get("ui_language_switcher")
+        if not choice or choice == get_language():
+            return
+        if paths is not None and config is not None:
+            save_config(
+                config.model_copy(update={"sprache": choice}), paths.config_yaml
+            )
+        else:
+            _session()[_SPRACHE_OVERRIDE_KEY] = choice
+        set_language(choice)
+
+    st.sidebar.selectbox(
         t("ui.common.language"),
         options,
-        index=index,
         format_func=lambda code: labels.get(code, code),
         key="ui_language_switcher",
+        on_change=_on_change,
     )
-    if choice == current:
-        return
-    if paths is not None and config is not None:
-        save_config(config.model_copy(update={"sprache": choice}), paths.config_yaml)
-        set_language(choice)
-    else:
-        _session()[_SPRACHE_OVERRIDE_KEY] = choice
-        set_language(choice)
-    st.rerun()

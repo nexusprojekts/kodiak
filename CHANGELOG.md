@@ -40,4 +40,32 @@ development cycle.
   and method documentation; and packaging for distribution (`pyproject.toml`,
   pinned dependencies, `CITATION.cff`, GitHub Actions CI, contributor guidelines).
 
+### Fixed
+
+Pre-release code audit 2026-07-06 (see `docs/dev/AUDIT_2026-07-06.md` for the
+full report): 18 bug fixes and 8 closed test-coverage gaps, among them:
+
+- UI project switching no longer leaks the previous project's form state into
+  (or silently saves it over) the newly opened project's `config.yaml`, and the
+  language switcher no longer rewrites `config.sprache` on open/switch.
+- `kodiak init` from an installed wheel now scaffolds a usable project: the
+  starter `config.yaml`/`codebuch.yaml` ship inside the package
+  (`kodiak/examples/`).
+- `datensatz_wide`'s `konsens__<var>` columns are computed over LLM coders only,
+  matching the time-series consensus and plan §8.7.
+- The dissent stratum of the review sample and the dashboard's human-progress
+  count resolve the active codebook's prompt version (never a stability
+  paraphrase or permuted pilot version).
+- `seed: null` survives a config save/reload instead of reverting to 42; the
+  runtime `kostenlimit_eur` stop stays active when a provider omits token usage
+  (characters/4 estimate); the stability cost preview counts on-disk paraphrase
+  variants.
+- Config validation rejects out-of-range `stichprobe_prozent` and an empty
+  codebook variable list; folder importers reject calendar-invalid dates,
+  report malformed metadata CSVs as localized errors, and strip a leading
+  UTF-8 BOM; document-report highlighting works for variable names containing
+  spaces; a review comment saved before any coding now warns instead of being
+  silently dropped; `analyze` warns when no human codings exist and lists
+  `zeitreihe.parquet` among its outputs.
+
 [0.1.0]: https://github.com/nexusprojekts/kodiak/releases/tag/v0.1.0

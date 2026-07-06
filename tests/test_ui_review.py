@@ -467,6 +467,67 @@ def test_comment_and_notes_roundtrip(tmp_path):
         db.close()
 
 
+def test_comment_before_any_coding_warns_and_persists_nothing(tmp_path):
+    """F08/F31: saving a comment before any category is coded must not silently
+    succeed. The rationale rides on a coding row that does not exist yet, so the
+    UI warns and nothing is written (no misleading "saved" confirmation)."""
+    paths = _prepare_project(tmp_path, min_n=3)
+    _draw_sample(paths)
+
+    at = _app(paths)
+    at.run()
+    _start_coder(at, "anna")
+
+    # Type + save a comment WITHOUT picking any category first.
+    _by_label(at.text_area, t("ui.review.kommentar")).set_value("note before coding")
+    _by_label(at.button, t("ui.review.kommentar_speichern")).set_value(True)
+    at.run()
+    assert not at.exception
+
+    # (a) The coder is warned that a category must be coded first.
+    assert t("ui.review.kommentar_kein_coding") in [w.value for w in at.warning]
+    # The success confirmation must not have fired.
+    assert t("ui.review.kommentar_gespeichert") not in [s.value for s in at.success]
+
+    # (b) Nothing reached the DB — no coding row for this coder at all.
+    pv = _pv(paths)
+    db = _open(paths)
+    try:
+        coder_id = db.get_or_create_coder(type="human", name="anna")
+        rows = list(db.codings_by_coder(coder_id=coder_id, prompt_version_id=pv))
+        assert rows == []
+    finally:
+        db.close()
+
+
+def test_comment_before_relevance_warns_when_filter_active(tmp_path):
+    """F31 (filter-on): with the relevance filter active, saving a comment before
+    the relevance question is answered (no coding row yet) warns and persists
+    nothing."""
+    paths = _prepare_filter_project(tmp_path, min_n=3)
+
+    at = _app(paths)
+    at.run()
+    _start_coder(at, "anna")
+
+    # Save a comment before answering the relevance question (no j/n click).
+    _by_label(at.text_area, t("ui.review.kommentar")).set_value("premature note")
+    _by_label(at.button, t("ui.review.kommentar_speichern")).set_value(True)
+    at.run()
+    assert not at.exception
+
+    assert t("ui.review.kommentar_kein_coding") in [w.value for w in at.warning]
+
+    pv = _pv(paths)
+    db = _open(paths)
+    try:
+        coder_id = db.get_or_create_coder(type="human", name="anna")
+        rows = list(db.codings_by_coder(coder_id=coder_id, prompt_version_id=pv))
+        assert rows == []
+    finally:
+        db.close()
+
+
 def test_completion_screen_after_full_coding(tmp_path):
     paths = _prepare_project(tmp_path, min_n=2)
     _draw_sample(paths)

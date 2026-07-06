@@ -233,7 +233,7 @@ def test_run_code_writes_and_resumes(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# run_analyze — non-empty reports, files written, no fallback, no warnings
+# run_analyze — non-empty reports, files written, no fallback, no-human warning
 # --------------------------------------------------------------------------- #
 def test_run_analyze_reports_and_files(tmp_path):
     db = _open_db(tmp_path)
@@ -264,9 +264,10 @@ def test_run_analyze_reports_and_files(tmp_path):
         for _title, report in result.reports:
             assert report.per_variable  # every variable produced a result
 
-        # Active codebook was coded -> no fallback, no warnings.
+        # Active codebook was coded -> no fallback. With zero human coders the
+        # no-human-codings warning is emitted (methode.md / plan §15 #10).
         assert result.used_fallback_version is False
-        assert result.warnings == []
+        assert t("cli.analyze.warn_no_human_codings") in result.warnings
 
         # Files written: both datasets + the JSON summary are listed and exist.
         assert (ergebnisse / "datensatz.csv").exists()
@@ -323,6 +324,9 @@ def test_run_analyze_human_without_random_sample_warns(tmp_path):
         )
 
         assert t("cli.analyze.warn_no_random_sample") in result.warnings
+        # F23: with a human coding present the no-human-codings warning is NOT
+        # emitted (only the no-random-sample one is).
+        assert t("cli.analyze.warn_no_human_codings") not in result.warnings
         # No reportable human-vs-LLM block was produced (only the two LLM blocks).
         assert len(result.reports) == 2
     finally:
@@ -635,6 +639,33 @@ def test_save_segment_comment_and_notizen(tmp_path):
         db.close()
 
 
+def test_save_segment_comment_returns_zero_without_coding(tmp_path):
+    """F08/F31: a comment has no row to land on until a category is coded, so
+    ``save_segment_comment`` updates nothing (returns 0) — the caller must not
+    claim success. Regression for the silent comment-loss path."""
+    config = _config(prozent=30.0)
+    db, codebuch, raw = _coded_project(tmp_path, config)
+    try:
+        pv = workflow.ensure_prompt_version(db, raw)
+        coder_id = db.get_or_create_coder(type="human", name="anna")
+        seg_id = int(next(db.iter_segments())["id"])
+        # No human coding written for this coder/segment yet.
+        n = workflow.save_segment_comment(
+            db, coder_id=coder_id, prompt_version_id=pv,
+            segment_id=seg_id, comment="note before coding",
+        )
+        assert n == 0
+        # And nothing was persisted onto any of this coder's rows for the segment.
+        rows = [
+            c
+            for c in db.codings_by_coder(coder_id=coder_id, prompt_version_id=pv)
+            if int(c["segment_id"]) == seg_id
+        ]
+        assert rows == []
+    finally:
+        db.close()
+
+
 # --------------------------------------------------------------------------- #
 # M3 — pilot mode
 # --------------------------------------------------------------------------- #
@@ -706,6 +737,45 @@ def test_run_pilot_mock_with_order_test(tmp_path):
         )
         assert analyzed.prompt_version_id == result.prompt_version_id
         assert analyzed.prompt_version_id != pv2
+    finally:
+        db.close()
+
+
+def test_draw_review_sample_dissens_scoped_to_active_pv(tmp_path):
+    """F27: after a reihenfolge-test pilot, the dissens stratum is scoped to the
+    ACTIVE codebook pv (the main coding), not the permuted pilot version.
+    """
+    config = _config(models=("mock-a", "mock-b"), prozent=25.0, dissens=True)
+    db = _open_db(tmp_path)
+    codebuch = _codebuch()
+    raw = _codebuch_raw()
+    erg = tmp_path / "ergebnisse"
+    try:
+        workflow.run_import(db, config, project_dir=tmp_path)
+        workflow.run_segment(db, config)
+        pilot = workflow.run_pilot(
+            db, config, codebuch, codebuch_raw=raw, env={},
+            ergebnisse=erg, n=10, reihenfolge_test=True, force_mock=True,
+        )
+        active_pv = pilot.prompt_version_id
+        permuted_pv = next(
+            int(r["id"])
+            for r in db._conn.execute("SELECT id FROM prompt_versions").fetchall()
+            if int(r["id"]) != active_pv
+        )
+        # Fill the whole corpus under the active pv.
+        workflow.run_code(db, config, codebuch, codebuch_raw=raw, env={}, force_mock=True)
+
+        result = workflow.draw_review_sample(
+            db, config, codebuch, ergebnisse=erg, codebuch_raw=raw
+        )
+        sampled = {it.segment_id for it in result.items if it.stratum == "zufall"}
+        dissens_drawn = {it.segment_id for it in result.items if it.stratum == "dissens"}
+
+        expected = workflow._dissent_segments(db, active_pv) - sampled
+        permuted = workflow._dissent_segments(db, permuted_pv) - sampled
+        assert dissens_drawn == expected
+        assert dissens_drawn != permuted  # genuinely different scoping
     finally:
         db.close()
 

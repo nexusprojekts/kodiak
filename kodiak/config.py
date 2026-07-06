@@ -134,6 +134,12 @@ class PruefungConfig(BaseModel):
     gefiltert_min_n: int = 30  # minimum discarded-sample size
 
     @model_validator(mode="after")
+    def _stichprobe_prozent_range(self) -> "PruefungConfig":
+        if not (0 <= self.stichprobe_prozent <= 100):
+            raise ValueError(t("error.config.stichprobe_prozent"))
+        return self
+
+    @model_validator(mode="after")
     def _stichprobe_min_n_min(self) -> "PruefungConfig":
         if self.stichprobe_min_n < 0:
             raise ValueError(t("error.config.stichprobe_min_n"))
@@ -278,6 +284,14 @@ class Codebuch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kontext: str = ""
     variablen: list[Variable]
+
+    @model_validator(mode="after")
+    def _has_variablen(self) -> "Codebuch":
+        # An empty variable list would make the whole pipeline a silent no-op
+        # (code/analyze exit 0 with empty outputs). Reject it like a missing key.
+        if not self.variablen:
+            raise ValueError(t("error.config.no_variables"))
+        return self
 
     def variable(self, name: str) -> Variable:
         """Look up a variable by name; raise ``KonfigurationsFehler`` if unknown."""
@@ -454,10 +468,19 @@ def read_codebuch_raw(path: Path) -> str:
 def dump_config_yaml(config: Config) -> str:
     """Serialize a ``Config`` to YAML text (round-trips through ``config_from_yaml``).
 
-    Uses the YAML aliases (``import``), keeps field order, and omits ``None``
-    values so re-loading yields an equal model.
+    Uses the YAML aliases (``import``) and keeps field order. ``None`` values are
+    omitted so re-loading yields an equal model — with one exception: a model's
+    ``seed`` is load-bearing when ``None`` (``None`` disables the fixed seed,
+    which differs from the default 42; plan §8.4). An explicit ``seed: null`` is
+    therefore re-injected after the dump so ``code`` omits the seed instead of
+    silently reverting to 42 on the next reload.
     """
     data = config.model_dump(mode="json", by_alias=True, exclude_none=True)
+    modelle = data.get("modelle")
+    if isinstance(modelle, list):
+        for m_data, m in zip(modelle, config.modelle):
+            if m.seed is None:
+                m_data["seed"] = None
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
 
 

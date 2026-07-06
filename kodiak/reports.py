@@ -323,6 +323,11 @@ def render_document_report(
         document_id=document_id, prompt_version_id=prompt_version_id
     )
     cat_index = _category_index(codebuch)
+    # Map each variable name to its position in the codebook. The highlight
+    # attribute is keyed on this numeric index (always HTML-attribute-safe)
+    # rather than the raw variable name, which would break the attribute for any
+    # name containing a space or other attribute-name-illegal character.
+    var_pos = {v.name: i for i, v in enumerate(codebuch.variablen)}
     doc_text = document["text"] or ""
 
     # Distinct segments (keyed by segment id) carrying their colour attributes.
@@ -350,12 +355,14 @@ def render_document_report(
         value = r["value"]
         valid = int(r["valid"]) == 1
 
-        # Colour attribute on the segment span (valid codings only).
+        # Colour attribute on the segment span (valid codings only). Keyed on the
+        # variable's codebook index so multi-word variable names stay valid.
         if valid:
             entry = cat_index.get(variable, {}).get(str(value)) if value is not None else None
-            if entry is not None:
+            pos_idx = var_pos.get(variable)
+            if entry is not None and pos_idx is not None:
                 seg_by_id[int(r["segment_id"])]["attrs"].append(
-                    (cid, variable, entry["bg"])
+                    (cid, pos_idx, entry["bg"])
                 )
 
         pos = int(r["position"])
@@ -378,7 +385,11 @@ def render_document_report(
         {"id": c["id"], "label": f"{c['name']} ({_coder_typ(c['type'])})"}
         for c in coder_list
     ]
-    variable_options = [{"name": v.name, "label": v.name} for v in codebuch.variablen]
+    # The <option> value carries the numeric codebook index (matching the span's
+    # data-k-<cid>-<index> attribute); the label still shows the human name.
+    variable_options = [
+        {"name": i, "label": v.name} for i, v in enumerate(codebuch.variablen)
+    ]
     legend = [
         {
             "variable": v.name,

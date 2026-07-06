@@ -691,6 +691,16 @@ CATALOG: dict[str, dict[str, str]] = {
         "en": "Templates copied: {names}",
         "de": "Vorlagen kopiert: {names}",
     },
+    "cli.init.starter_missing": {
+        "en": (
+            "Warning: starter files not found in the package ({names}); create "
+            "config.yaml and codebuch.yaml manually."
+        ),
+        "de": (
+            "Warnung: Startdateien nicht im Paket gefunden ({names}); config.yaml "
+            "und codebuch.yaml bitte manuell anlegen."
+        ),
+    },
     "cli.init.next_steps": {
         "en": (
             "Next steps: adjust config.yaml and codebuch.yaml, put your data into "
@@ -884,6 +894,19 @@ CATALOG: dict[str, dict[str, str]] = {
             "übersprungen."
         ),
     },
+    "cli.analyze.warn_no_human_codings": {
+        "en": (
+            "Warning: no human codings present — without a human countersample no "
+            "validity claim is possible; human×LLM reliability, confusion matrices "
+            "and precision/recall/F1 are skipped."
+        ),
+        "de": (
+            "Warnung: Keine Human-Codierungen vorhanden — ohne menschliches "
+            "Gegensample ist keine Validitätsaussage möglich; "
+            "Mensch×LLM-Reliabilität, Konfusionsmatrizen und Precision/Recall/F1 "
+            "werden übersprungen."
+        ),
+    },
     "cli.analyze.warn_no_random_sample": {
         "en": (
             "Warning: no random-sample codings present — human-LLM reliability is not "
@@ -984,6 +1007,10 @@ CATALOG: dict[str, dict[str, str]] = {
     "error.config.regex_missing": {
         "en": "segmentierung.strategie == 'regex' requires a split pattern in the field 'regex'.",
         "de": "segmentierung.strategie == 'regex' erfordert ein Trennmuster im Feld 'regex'.",
+    },
+    "error.config.no_variables": {
+        "en": "The codebook must define at least one variable.",
+        "de": "Das Codebuch muss mindestens eine Variable definieren.",
     },
     "error.config.modell_id_required": {
         "en": "Model '{name}': field 'modell_id' is required (except for provider 'mock').",
@@ -1182,6 +1209,10 @@ CATALOG: dict[str, dict[str, str]] = {
     "error.config.stichprobe_min_n": {
         "en": "stichprobe_min_n must be 0 or greater.",
         "de": "stichprobe_min_n muss 0 oder größer sein.",
+    },
+    "error.config.stichprobe_prozent": {
+        "en": "pruefung.stichprobe_prozent must be between 0 and 100.",
+        "de": "pruefung.stichprobe_prozent muss zwischen 0 und 100 liegen.",
     },
     "error.workflow.keine_pruefliste": {
         "en": "No review list found at {path}. Draw a sample first (blind-coding page, or CLI: review).",
@@ -1445,6 +1476,16 @@ CATALOG: dict[str, dict[str, str]] = {
     "ui.review.kommentar_gespeichert": {
         "en": "Comment saved.",
         "de": "Kommentar gespeichert.",
+    },
+    "ui.review.kommentar_kein_coding": {
+        "en": (
+            "Pick a category first — a comment can only be saved once the "
+            "segment is coded."
+        ),
+        "de": (
+            "Bitte zuerst eine Kategorie wählen — ein Kommentar kann erst "
+            "gespeichert werden, wenn das Segment codiert ist."
+        ),
     },
     "ui.review.unsicher": {"en": "Mark as uncertain", "de": "Als unsicher markieren"},
     "ui.review.fund_label": {
@@ -1894,6 +1935,10 @@ CATALOG: dict[str, dict[str, str]] = {
         "en": "Estimated cost (~{eur} EUR) exceeds the cost limit ({limit} EUR). Raise codierung.kostenlimit_eur in config.yaml or run with --trotzdem.",
         "de": "Geschätzte Kosten (~{eur} EUR) überschreiten das Kostenlimit ({limit} EUR). Erhöhe codierung.kostenlimit_eur in config.yaml oder starte mit --trotzdem.",
     },
+    "warn.coding.usage_missing_estimated": {
+        "en": "Model '{model}' returned no token usage; cost is estimated (characters/4) so the cost limit stays active.",
+        "de": "Modell '{model}' lieferte keine Token-Nutzung; Kosten werden geschätzt (Zeichen/4), damit das Kostenlimit aktiv bleibt.",
+    },
 
     # --- importers/txt_folder.py + docx_folder.py (WP-A, §1) --------------
     "error.folder_import.ordner_fehlt": {
@@ -1911,6 +1956,10 @@ CATALOG: dict[str, dict[str, str]] = {
     "error.folder_import.metadaten_fehlt": {
         "en": "Metadata CSV not found: {pfad}",
         "de": "Metadaten-CSV nicht gefunden: {pfad}",
+    },
+    "error.folder_import.metadaten_unlesbar": {
+        "en": "Metadata CSV could not be read: {datei}: {grund}",
+        "de": "Metadaten-CSV konnte nicht gelesen werden: {datei}: {grund}",
     },
     "error.folder_import.metadaten_spalte_fehlt": {
         "en": "Metadata CSV {datei} is missing the required column '{spalte}'",

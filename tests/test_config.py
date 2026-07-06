@@ -432,6 +432,31 @@ def test_example_config_stichprobe_min_n():
 
 
 # --------------------------------------------------------------------------- #
+# F13 — pruefung.stichprobe_prozent range (0..100), mirroring gefiltert_prozent
+# --------------------------------------------------------------------------- #
+def test_stichprobe_prozent_bounds_inclusive(tmp_path):
+    # 0 must stay valid: it is the documented "nur Dissens prüfen" workflow.
+    for val in (0, 25, 100):
+        text = f"projekt:\n  name: x\npruefung:\n  stichprobe_prozent: {val}\n"
+        cfg = load_config(_write(tmp_path, "config.yaml", text))
+        assert cfg.pruefung.stichprobe_prozent == float(val)
+
+
+def test_stichprobe_prozent_above_hundred_rejected(tmp_path):
+    text = "projekt:\n  name: x\npruefung:\n  stichprobe_prozent: 120\n"
+    with pytest.raises(KonfigurationsFehler) as ei:
+        load_config(_write(tmp_path, "config.yaml", text))
+    assert t("error.config.stichprobe_prozent") in str(ei.value)
+
+
+def test_stichprobe_prozent_below_zero_rejected(tmp_path):
+    text = "projekt:\n  name: x\npruefung:\n  stichprobe_prozent: -5\n"
+    with pytest.raises(KonfigurationsFehler) as ei:
+        load_config(_write(tmp_path, "config.yaml", text))
+    assert t("error.config.stichprobe_prozent") in str(ei.value)
+
+
+# --------------------------------------------------------------------------- #
 # permute_codebuch (M3 §3.2) — category-order test / position-bias diagnostic
 # --------------------------------------------------------------------------- #
 def test_permute_codebuch_deterministic():
@@ -715,6 +740,32 @@ def test_modell_seed_custom_value(tmp_path):
     assert cfg.modelle[0].seed == 7
 
 
+def test_modell_seed_null_survives_dump_roundtrip(tmp_path):
+    # Regression (F07/F25): dump_config_yaml must not drop `seed: null`, else the
+    # config reloads with the default 42, silently re-enabling the fixed seed.
+    cfg = _model_config(tmp_path, extra="    seed: null\n")
+    assert cfg.modelle[0].seed is None
+    dumped = dump_config_yaml(cfg)
+    assert "seed:" in dumped  # the null seed is serialized, not dropped
+    reloaded = config_from_yaml(dumped)
+    assert reloaded.modelle[0].seed is None
+    assert reloaded == cfg
+
+
+def test_modell_seed_custom_survives_dump_roundtrip(tmp_path):
+    cfg = _model_config(tmp_path, extra="    seed: 7\n")
+    reloaded = config_from_yaml(dump_config_yaml(cfg))
+    assert reloaded.modelle[0].seed == 7
+    assert reloaded == cfg
+
+
+def test_modell_seed_null_survives_file_save_roundtrip(tmp_path):
+    cfg = _model_config(tmp_path, extra="    seed: null\n")
+    p = tmp_path / "roundtrip.yaml"
+    save_config(cfg, p)
+    assert load_config(p).modelle[0].seed is None
+
+
 # --------------------------------------------------------------------------- #
 # M4 §1.1 — reserved variable names (leading underscore)
 # --------------------------------------------------------------------------- #
@@ -736,3 +787,21 @@ def test_variable_normal_name_still_accepted():
     text = "variablen:\n  - name: haltung\n    typ: nominal\n    kategorien: [a, b]\n"
     cb = codebuch_from_yaml(text)
     assert cb.variablen_namen() == ["haltung"]
+
+
+# --------------------------------------------------------------------------- #
+# F19 — an empty variable list is rejected (would make the pipeline a no-op)
+# --------------------------------------------------------------------------- #
+def test_codebuch_empty_variablen_rejected_en():
+    with pytest.raises(KonfigurationsFehler) as ei:
+        codebuch_from_yaml("variablen: []\n")
+    assert t("error.config.no_variables") in str(ei.value)
+
+
+def test_codebuch_empty_variablen_rejected_de():
+    set_language("de")
+    with pytest.raises(KonfigurationsFehler) as ei:
+        codebuch_from_yaml("variablen: []\n")
+    assert t("error.config.no_variables") in str(ei.value)
+    assert "mindestens eine Variable" in str(ei.value)
+    # (autouse fixture restores English afterwards)

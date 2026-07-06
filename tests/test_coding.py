@@ -639,6 +639,113 @@ def test_run_coding_cost_limit_stops(tmp_path, codebuch, monkeypatch):
     db.close()
 
 
+class _NoUsageProvider:
+    """Valid mock codings, but the provider reports NO token usage (usage=None)."""
+
+    def __init__(self, codebuch):
+        self._mock = MockLLM(SimpleNamespace(name="nousage"), codebuch)
+
+    def complete(self, system, user, *, response_format=None):
+        r = self._mock.complete(system, user)
+        return LLMResponse(content=r.content, tokens_prompt=None, tokens_completion=None)
+
+
+def test_run_coding_cost_limit_stops_without_usage(tmp_path, codebuch, monkeypatch):
+    """F14: a priced provider that omits token usage must still hit the cost stop.
+
+    Without the characters/4 fallback the cost stayed 0, silently disabling the
+    kostenlimit runtime stop for such providers.
+    """
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    doc_id = db.insert_document(source_id="d", title=None, date=None, text="t", meta={})
+    db.insert_segments(
+        doc_id,
+        [
+            _Seg(0, 0, 21, "Erstes Segment hier."),
+            _Seg(1, 22, 43, "Zweites Segment hier."),
+            _Seg(2, 44, 64, "Drittes Segment da."),
+        ],
+    )
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    config = Config.model_validate(
+        {
+            "projekt": {"name": "test"},
+            "import": {"importer": "generic_csv"},
+            "modelle": [
+                {"name": "teuer", "provider": "openai_compatible", "modell_id": "x",
+                 "max_parallel": 1, "preis_prompt_eur_pro_1k": 1.0},
+            ],
+            "codierung": {"kostenlimit_eur": 0.01},
+        }
+    )
+    monkeypatch.setattr(
+        coding, "make_provider", lambda modell, cb, env: _NoUsageProvider(cb)
+    )
+    stats = run_coding(db, config, codebuch, prompt_version_id=pv, env={})
+
+    # The estimated cost grew (so the cap could fire) and the run stopped early.
+    assert stats["teuer"]["kosten_eur"] > 0
+    assert _count_codings(db, pv) == 2  # only the first work item persisted
+    status = db._conn.execute("SELECT status FROM runs").fetchone()["status"]
+    assert status == "stopped"
+    db.close()
+
+
+def test_run_coding_global_budget_carry_over_across_models(tmp_path, codebuch, monkeypatch):
+    """F24: once the global budget trips, later models get an empty 'stopped' run.
+
+    ``run_coding`` accumulates cost across all models; a later model must be
+    recorded as an empty stopped run WITHOUT constructing a provider.
+    """
+    db = Database(tmp_path / "p.db")
+    db.init_schema()
+    doc_id = db.insert_document(source_id="d", title=None, date=None, text="t", meta={})
+    db.insert_segments(
+        doc_id,
+        [
+            _Seg(0, 0, 21, "Erstes Segment hier."),
+            _Seg(1, 22, 43, "Zweites Segment hier."),
+            _Seg(2, 44, 64, "Drittes Segment da."),
+        ],
+    )
+    pv = db.get_or_create_prompt_version(hash="h", template_text="t", codebook_yaml="c")
+    config = Config.model_validate(
+        {
+            "projekt": {"name": "test"},
+            "import": {"importer": "generic_csv"},
+            "modelle": [
+                {"name": "teuer", "provider": "openai_compatible", "modell_id": "x",
+                 "max_parallel": 1, "preis_prompt_eur_pro_1k": 1.0},
+                {"name": "teuer2", "provider": "openai_compatible", "modell_id": "y",
+                 "max_parallel": 1, "preis_prompt_eur_pro_1k": 1.0},
+            ],
+            "codierung": {"kostenlimit_eur": 0.5},
+        }
+    )
+    calls = {"n": 0}
+
+    def counting_make_provider(modell, cb, env):
+        calls["n"] += 1
+        return _CostProvider(cb)
+
+    monkeypatch.setattr(coding, "make_provider", counting_make_provider)
+    stats = run_coding(db, config, codebuch, prompt_version_id=pv, env={})
+
+    statuses = [
+        r["status"]
+        for r in db._conn.execute("SELECT status FROM runs ORDER BY id").fetchall()
+    ]
+    assert statuses == ["stopped", "stopped"]
+    assert stats["teuer2"] == {
+        "n_ok": 0, "n_invalid": 0, "n_calls": 0, "tokens": 0,
+        "kosten_eur": 0.0, "n_provider_fehler": 0,
+    }
+    assert calls["n"] == 1  # the second model builds no provider
+    assert _count_codings(db, pv) == 2  # only model 1's first work item persisted
+    db.close()
+
+
 # --------------------------------------------------------------------------- #
 # F1 — provider-level failure: no rows, run 'error', pause + refill on resume
 # --------------------------------------------------------------------------- #

@@ -54,7 +54,7 @@ def render(paths: ProjectPaths) -> None:
     if config.relevanzfilter and config.relevanzfilter.aktiv:
         _card_filter(paths, db, config, codebuch, codebuch_err)
     _card_code(paths, db, config, codebuch, codebuch_err)
-    _card_review(db)
+    _card_review(paths, db)
     _card_analyze(paths, db, config, codebuch, codebuch_err)
 
 
@@ -166,6 +166,11 @@ def _filter_run_controls(paths: ProjectPaths, db, config, codebuch) -> None:
     each verdict is persisted immediately, a rerun resumes.
     """
     run_state = st.session_state.get("filter_run")
+    # Ignore a run bag owned by a different project (switched mid-run): fall
+    # through to the start button here, but leave the foreign bag intact so its
+    # own dashboard resumes polling when the user switches back.
+    if run_state is not None and run_state.get("project") != str(paths.db):
+        run_state = None
 
     if run_state is None:
         alle = st.checkbox(
@@ -236,6 +241,7 @@ def _start_filter_thread(
         "thread": thread,
         "progress_holder": progress_holder,
         "result_holder": result_holder,
+        "project": str(paths.db),
     }
 
 
@@ -365,6 +371,11 @@ def _code_run_controls(paths: ProjectPaths, db, config, codebuch) -> None:
     While a run is active the start button is hidden (double-start guard).
     """
     run_state = st.session_state.get("code_run")
+    # Ignore a run bag owned by a different project (switched mid-run): fall
+    # through to the start button here, but leave the foreign bag intact so its
+    # own dashboard resumes polling when the user switches back.
+    if run_state is not None and run_state.get("project") != str(paths.db):
+        run_state = None
 
     if run_state is None:
         mock = st.checkbox(
@@ -442,6 +453,7 @@ def _start_code_thread(
         "thread": thread,
         "progress_dict": progress_dict,
         "result_holder": result_holder,
+        "project": str(paths.db),
     }
 
 
@@ -507,13 +519,19 @@ def _render_code_result(run_state) -> None:
 # --------------------------------------------------------------------------- #
 # Card 4 — Manual review
 # --------------------------------------------------------------------------- #
-def _card_review(db) -> None:
+def _card_review(paths: ProjectPaths, db) -> None:
     with st.container(border=True):
         st.subheader(t("ui.dashboard.card_review.title"))
 
-        # Human coding progress under the latest prompt version (older versions
-        # are auto-excluded everywhere — same scope the analysis reports).
-        pv = db.latest_prompt_version_id()
+        # Human coding progress under the prompt version the ANALYSIS reports on:
+        # the one whose hash matches the active codebook (workflow._resolve_pv),
+        # never the unfiltered latest — a stability run or permuted-order pilot
+        # creates higher-id prompt versions that hold no human codings, which
+        # would otherwise make this card report zero human progress.
+        pv = None
+        if paths.codebuch_yaml.exists():
+            codebuch_raw = paths.codebuch_yaml.read_text(encoding="utf-8")
+            pv, _ = workflow._resolve_pv(db, codebuch_raw)
         human_stats = (
             [r for r in db.coding_stats_by_coder(prompt_version_id=pv)
              if r["type"] == "human"]

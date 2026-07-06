@@ -24,7 +24,12 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from kodiak import workflow
-from kodiak.config import RELEVANZ_VARIABLE, KodiakError, ProjectPaths
+from kodiak.config import (
+    RELEVANZ_VARIABLE,
+    KodiakError,
+    ProjectPaths,
+    read_codebuch_raw,
+)
 from kodiak.i18n import t
 from kodiak.ui import state
 
@@ -139,7 +144,8 @@ def _render_no_sample(paths: ProjectPaths, db, config, codebuch) -> None:
         return
     try:
         result = workflow.draw_review_sample(
-            db, config, codebuch, ergebnisse=paths.ergebnisse
+            db, config, codebuch, ergebnisse=paths.ergebnisse,
+            codebuch_raw=read_codebuch_raw(paths.codebuch_yaml),
         )
     except KodiakError as exc:
         st.error(str(exc))
@@ -502,15 +508,23 @@ def _render_notes(db, coder_id, pv, segment_id) -> None:
         st.session_state[comment_key] = _existing_comment(db, coder_id, pv, segment_id)
     comment = st.text_area(t("ui.review.kommentar"), key=comment_key)
     if st.button(t("ui.review.kommentar_speichern"), key=f"review_comment_save_{segment_id}"):
-        workflow.save_segment_comment(
+        # ``rationale`` rides on the coder's coding rows for this segment, so a
+        # comment can only persist once at least one category is coded. When no
+        # row exists yet the UPDATE touches nothing — surface that instead of a
+        # misleading "saved" toast (the text stays in session_state so the coder
+        # can re-save after coding).
+        n_updated = workflow.save_segment_comment(
             db,
             coder_id=coder_id,
             prompt_version_id=pv,
             segment_id=segment_id,
             comment=comment or None,
         )
-        st.toast(t("ui.review.kommentar_gespeichert"))
-        st.rerun()
+        if n_updated > 0:
+            st.toast(t("ui.review.kommentar_gespeichert"))
+            st.rerun()
+        else:
+            st.warning(t("ui.review.kommentar_kein_coding"))
 
     # --- Uncertain flag: existence of an 'unsicher' note by this coder. ---
     unsicher_notes = db.list_notizen(

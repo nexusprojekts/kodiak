@@ -41,13 +41,16 @@ def _is_iso_date(value: str) -> bool:
 def _build_iso(jahr: str, monat: str, tag: str) -> str | None:
     """Zero-pad matched ``jahr``/``monat``/``tag`` groups to ISO ``YYYY-MM-DD``.
 
-    Non-numeric groups yield ``None`` (a malformed match is treated like a
-    non-match: dates are optional and must never abort an import).
+    Non-numeric groups yield ``None``; so does an out-of-range calendar date
+    (e.g. month 13 or day 45): a malformed match is treated like a non-match
+    (dates are optional and must never abort an import), matching the
+    ``metadaten_csv`` path and the downstream ``date.fromisoformat`` contract.
     """
     try:
-        return f"{int(jahr):04d}-{int(monat):02d}-{int(tag):02d}"
+        candidate = f"{int(jahr):04d}-{int(monat):02d}-{int(tag):02d}"
     except (TypeError, ValueError):
         return None
+    return candidate if _is_iso_date(candidate) else None
 
 
 def _resolve_folder(params: dict, project_dir: Path) -> Path:
@@ -107,7 +110,8 @@ def _load_metadata(metadaten_csv: str | None, project_dir: Path) -> dict[str, di
     The CSV must have a ``dateiname`` column (matched against the emitted
     ``source_id``); ``titel`` and ``datum`` are optional dedicated columns and any
     remaining column becomes extra ``meta``. Errors raise :class:`ImportFehler`:
-    missing file (``metadaten_fehlt``), missing ``dateiname`` column
+    missing file (``metadaten_fehlt``), unreadable/malformed CSV
+    (``metadaten_unlesbar``), missing ``dateiname`` column
     (``metadaten_spalte_fehlt``), non-ISO ``datum`` value (``datum_ungueltig``).
     """
     if not metadaten_csv:
@@ -118,7 +122,12 @@ def _load_metadata(metadaten_csv: str | None, project_dir: Path) -> dict[str, di
     if not path.exists():
         raise ImportFehler(t("error.folder_import.metadaten_fehlt", pfad=path))
 
-    frame = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8")
+    try:
+        frame = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8")
+    except (OSError, ValueError, pd.errors.ParserError) as exc:
+        raise ImportFehler(
+            t("error.folder_import.metadaten_unlesbar", datei=path, grund=exc)
+        ) from exc
     if "dateiname" not in frame.columns:
         raise ImportFehler(
             t(

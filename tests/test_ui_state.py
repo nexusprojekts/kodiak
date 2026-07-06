@@ -195,6 +195,60 @@ def test_apply_language_project_open_no_config_defaults_en(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
+# Project-switch state clearing (F01) — session injected via _session
+# --------------------------------------------------------------------------- #
+def test_clear_project_state_drops_scoped_keys_preserves_session_scoped(monkeypatch):
+    sentinel_pilot = object()
+    sentinel_adv = object()
+    session = {
+        "projekt": "A",
+        # dropped: form / position / paraphrase / result state
+        "wiz_mdl__struct": {"x": 1},
+        "settings_mdl__m__1__name": "alpha",
+        "review_pos": 3,
+        "review_comment_5": "note",
+        "adv_stab_para_0": "text",
+        "pilot_result": sentinel_pilot,
+        "adv_stab_result": sentinel_adv,
+        # preserved: session-scoped flags + project-tagged run bags
+        "labels_gesehen": True,
+        "sprache_override": "de",
+        "ui_language_switcher": "de",
+        "code_run": {"project": "/A/projekt.db"},
+        "filter_run": {"project": "/A/projekt.db"},
+    }
+    _use_session(monkeypatch, session)
+    state.clear_project_state()
+
+    for dropped in (
+        "wiz_mdl__struct", "settings_mdl__m__1__name", "review_pos",
+        "review_comment_5", "adv_stab_para_0", "pilot_result", "adv_stab_result",
+    ):
+        assert dropped not in session
+    # Deliberately preserved.
+    assert session["labels_gesehen"] is True
+    assert session["sprache_override"] == "de"
+    assert session["ui_language_switcher"] == "de"
+    assert session["code_run"] == {"project": "/A/projekt.db"}
+    assert session["filter_run"] == {"project": "/A/projekt.db"}
+    assert session["projekt"] == "A"
+
+
+def test_set_project_clears_only_on_actual_change(monkeypatch):
+    session = {"projekt": "A", "wiz_x": 1, "settings_y": 2}
+    _use_session(monkeypatch, session)
+
+    state.set_project("A")  # no change -> keep form state
+    assert session["wiz_x"] == 1
+    assert session["settings_y"] == 2
+
+    state.set_project("B")  # real switch -> clear form state
+    assert "wiz_x" not in session
+    assert "settings_y" not in session
+    assert session["projekt"] == "B"
+
+
+# --------------------------------------------------------------------------- #
 # Blindness flag (session injected via monkeypatching _session)
 # --------------------------------------------------------------------------- #
 def test_labels_were_seen_defaults_false(monkeypatch):

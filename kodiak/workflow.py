@@ -580,11 +580,16 @@ def run_analyze(
 
     # --- Human-vs-LLM: STRICTLY the random sample, never the full corpus. ---
     human_report: ReliabilityReport | None = None
-    if db.list_coders(type="human"):
-        if not _human_codings_exist(db, pv_id):
+    if not _human_codings_exist(db, pv_id):
+        if db.list_coders(type="human"):
             # Human coders exist only under an older prompt version.
             warnings.append(t("cli.analyze.warn_human_old_version"))
-        elif not zufall_ids:
+        else:
+            # No human countersample at all — the most common no-human case. The
+            # docs (methode.md, plan §15 #10) promise analyze warns here.
+            warnings.append(t("cli.analyze.warn_no_human_codings"))
+    else:
+        if not zufall_ids:
             # Without a random sample a reportable human-vs-LLM figure would be
             # computed over the whole corpus (mixing in dissent-only rows) —
             # never present that as reportable (CLAUDE.md, plan §8.7).
@@ -883,6 +888,7 @@ def draw_review_sample(
     *,
     ergebnisse: Path,
     seed: int = REVIEW_SEED,
+    codebuch_raw: str | None = None,
 ) -> SampleResult:
     """Draw the manual-coding sample and write ``ergebnisse/pruefliste.csv``.
 
@@ -932,9 +938,16 @@ def draw_review_sample(
 
     dissent_ids: set[int] = set()
     if config.pruefung.dissens_faelle_einschliessen:
-        # Scope to the fixed skeleton so dissent is measured on the main coding,
-        # never on a paraphrase version from the stability module (plan §8.9).
-        pv_id = db.latest_prompt_version_id(template_text=render_template_text())
+        # Scope dissent to the ACTIVE codebook's prompt version (same resolution
+        # as run_analyze), so it is measured on the main coding — never on a
+        # paraphrase version (stability module, plan §8.9) nor on the permuted
+        # category-order pilot version (reihenfolge test, same skeleton but a
+        # different codebook). Fall back to the latest fixed-skeleton version
+        # when no active codebook hash is available (legacy callers).
+        if codebuch_raw is not None:
+            pv_id, _ = _resolve_pv(db, codebuch_raw)
+        else:
+            pv_id = db.latest_prompt_version_id(template_text=render_template_text())
         if pv_id is not None:
             dissent_ids = _dissent_segments(db, pv_id) - sampled_ids
 

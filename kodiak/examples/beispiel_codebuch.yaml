@@ -1,0 +1,49 @@
+kontext: |
+  Untersucht wird die Haltung von Forenbeiträgen und Kommentaren zum Thema
+  Homeoffice. Codiert wird die Gesamtaussage des Beitrags, nicht einzelne
+  Nebensätze. Fiktive Beispieldaten zum Ausprobieren des Tools.
+variablen:
+  - name: haltung
+    typ: ordinal
+    beschreibung: "Bewertung von Homeoffice im Beitrag"
+    kategorien:
+      - wert: 0
+        label: ablehnend
+        farbe: "#E24B4A"
+        definition: "Der Beitrag bewertet Homeoffice insgesamt negativ oder fordert dessen Einschränkung."
+        abgrenzung: "Unterschied zu 1: eindeutig negative Gesamttendenz, nicht bloß einzelne Nachteile."
+        beispiele:
+          positiv: ["Homeoffice ist der Untergang jeder Teamkultur."]
+          negativ: ["'Der Austausch fehlt mir' allein ist keine Ablehnung, wenn Vorteile ebenfalls genannt werden."]
+      - wert: 1
+        label: ambivalent
+        farbe: "#EF9F27"
+        definition: "Der Beitrag nennt Vor- und Nachteile ohne klare Gesamttendenz oder macht die Bewertung von Bedingungen abhängig."
+        abgrenzung: "Unterschied zu 0 und 2: keine eindeutige Richtung erkennbar."
+        beispiele:
+          positiv: ["Ich sehe Vor- und Nachteile."]
+          negativ: []
+      - wert: 2
+        label: zustimmend
+        farbe: "#1D9E75"
+        definition: "Der Beitrag bewertet Homeoffice insgesamt positiv oder fordert dessen Ausweitung."
+        abgrenzung: "Unterschied zu 1: klar positive Gesamttendenz trotz eventuell erwähnter Einzelnachteile."
+        beispiele:
+          positiv: ["Ich spare zwei Stunden Pendelzeit und bin produktiver als je zuvor."]
+          negativ: []
+  - name: fokus
+    typ: nominal
+    beschreibung: "Dominantes Themenfeld des Beitrags"
+    kategorien:
+      - wert: produktivitaet
+        label: Produktivität & Arbeitsweise
+        farbe: "#378ADD"
+        definition: "Leistung, Konzentration, Meetings, Arbeitsorganisation."
+      - wert: soziales
+        label: Soziales & Teamkultur
+        farbe: "#7F77DD"
+        definition: "Austausch, Einsamkeit, Einarbeitung, Vertrauen, Führung."
+      - wert: lebensqualitaet
+        label: Lebensqualität & Grenzen
+        farbe: "#D4537E"
+        definition: "Pendeln, Familie, Erschöpfung, Trennung von Arbeit und Freizeit, Kosten."

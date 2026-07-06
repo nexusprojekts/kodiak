@@ -2,7 +2,8 @@
 
 Reads every file matching a glob pattern in a folder (optionally recursively) and
 turns each into a :class:`Document`. Text is decoded with the configurable
-``encoding`` param (default ``utf-8``); a decode failure raises
+``encoding`` param (default ``utf-8``; a leading UTF-8 BOM — common in files
+saved by Windows editors — is stripped); a decode failure raises
 :class:`ImportFehler` (``error.folder_import.lesefehler``). All other behaviour
 (folder resolution, date extraction from the filename stem, optional metadata
 CSV, deterministic sort order) is shared via :mod:`kodiak.importers.folder_utils`.
@@ -37,7 +38,9 @@ class TxtFolderImporter:
 
         def _read(path: Path, source_id: str) -> str:
             try:
-                return path.read_bytes().decode(encoding)
+                # A leading BOM (U+FEFF, typical for Windows-editor UTF-8 files)
+                # is markup, not document text — keep it out of segments/exports.
+                return path.read_bytes().decode(encoding).removeprefix("\ufeff")
             except (UnicodeDecodeError, LookupError, OSError) as exc:
                 raise ImportFehler(
                     t("error.folder_import.lesefehler", datei=source_id, grund=exc)

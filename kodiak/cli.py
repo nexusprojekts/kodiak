@@ -49,8 +49,10 @@ from kodiak.i18n import set_language, t
 from kodiak.reliability import ReliabilityReport
 
 
-# Location of the shipped starter templates copied by ``init``.
-_EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
+# Location of the shipped starter files copied by ``init``. These live *inside*
+# the package (``kodiak/examples/``) so an installed wheel can scaffold a usable
+# project — the repo-root ``examples/`` dir is not shipped in the wheel.
+_EXAMPLES_DIR = Path(__file__).resolve().parent / "examples"
 
 
 # --------------------------------------------------------------------------- #
@@ -90,6 +92,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     paths = init_project(args.name)
 
     copied: list[str] = []
+    missing: list[str] = []
     for src_name, dst in (
         ("beispiel_config.yaml", paths.config_yaml),
         ("beispiel_codebuch.yaml", paths.codebuch_yaml),
@@ -100,10 +103,16 @@ def cmd_init(args: argparse.Namespace) -> int:
         if src.exists():
             shutil.copy(src, dst)
             copied.append(dst.name)
+        else:
+            missing.append(src_name)
 
     print(t("cli.init.created", root=paths.root))
     if copied:
         print(t("cli.init.templates_copied", names=", ".join(copied)))
+    # Defensive: if a starter source is absent (e.g. a broken install), say so
+    # loudly instead of silently producing a config-less, unusable project.
+    if missing:
+        print(t("cli.init.starter_missing", names=", ".join(missing)))
     print(t("cli.init.next_steps", eingang=paths.eingang))
     return 0
 
@@ -466,7 +475,8 @@ def cmd_review(args: argparse.Namespace) -> int:
                 print(t("cli.review.imported", n_written=n_written))
         else:
             result = workflow.draw_review_sample(
-                db, config, codebuch, ergebnisse=paths.ergebnisse
+                db, config, codebuch, ergebnisse=paths.ergebnisse,
+                codebuch_raw=codebuch_raw,
             )
             print(t("cli.review.pruefliste_written", out_path=result.path))
             # Localized sampling warnings go to stderr after the success line.
@@ -577,6 +587,9 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         print(f"  {p}")
     if result.zeitreihe_pfad is not None:
         print(f"  {result.zeitreihe_pfad}")
+        # The Parquet twin (aggregate.export_timeseries always writes it) — listed
+        # for parity with the datensatz/datensatz_wide twins already printed above.
+        print(f"  {result.zeitreihe_pfad.with_suffix('.parquet')}")
     if result.methodenbericht_pfad is not None:
         print(f"  {result.methodenbericht_pfad}")
     if result.report_html is not None:
@@ -632,7 +645,20 @@ def cmd_stability(args: argparse.Namespace) -> int:
 
     db = _open_db(paths)
     try:
-        n_variants = 1 + config.stabilitaet.paraphrasen
+        # The run codes one variant per Original + each paraphrase actually loaded
+        # from the (user-editable) on-disk file, ignoring config.stabilitaet.
+        # paraphrasen once that file exists. Mirror run_stability so the cost
+        # preview does not undercount when the file diverges from the config value.
+        para_path = paths.root / stability.PARAPHRASE_FILENAME
+        if para_path.exists():
+            try:
+                n_variants = 1 + len(stability.load_paraphrases(para_path))
+            except KodiakError:
+                # Corrupt file: fall back to the config estimate; run_stability
+                # re-loads it a moment later and raises the localized error.
+                n_variants = 1 + config.stabilitaet.paraphrasen
+        else:
+            n_variants = 1 + config.stabilitaet.paraphrasen
         # Scaled pre-run estimate over the actual subsample size (skip when the
         # run only generates the paraphrase file — nothing is coded then).
         if not args.nur_erzeugen:

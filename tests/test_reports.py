@@ -270,6 +270,86 @@ def test_document_report_file_and_content(tmp_path):
     assert "mensch-kommentar" in html
 
 
+def test_document_report_spaced_variable_name_highlight(tmp_path):
+    """F09: a variable name containing a space must not break the highlight.
+
+    The highlight is keyed on the variable's codebook index (attribute-safe),
+    not its raw name, so ``data-k-<cid>-<index>`` stays a single well-formed
+    attribute and the ``<option value>`` carries that same numeric index.
+    """
+    from html.parser import HTMLParser
+
+    db = Database(tmp_path / "projekt.db")
+    db.init_schema()
+    pv = db.get_or_create_prompt_version(
+        hash="abcdef0123456789", template_text="T", codebook_yaml="Y"
+    )
+    llm = db.get_or_create_coder(type="llm", name="modell-alpha")
+    run = db.create_run(coder_id=llm, prompt_version_id=pv)
+    text = "Ein Segment ueber Politik."
+    doc = db.insert_document(source_id="doc", title="T", date=None, text=text, meta={})
+    (seg,) = db.insert_segments(
+        doc, [Segment(position=0, char_start=0, char_end=len(text), text=text)]
+    )
+    db.insert_coding(
+        segment_id=seg, coder_id=llm, run_id=run, prompt_version_id=pv,
+        variable="Policy Stance", value="pro", quotes=["Politik"], rationale=None,
+        raw_response="{}", valid=True, error=None,
+    )
+    codebuch = Codebuch(
+        variablen=[
+            Variable(
+                name="Policy Stance",
+                typ="nominal",
+                kategorien=[
+                    Kategorie(wert="pro", label="Pro", farbe="#123456"),
+                    Kategorie(wert="contra", label="Contra"),
+                ],
+            )
+        ]
+    )
+    path = render_document_report(
+        db, _config(), codebuch, document_id=doc, prompt_version_id=pv,
+        out_dir=tmp_path / "ergebnisse",
+    )
+    db.close()
+    html = path.read_text(encoding="utf-8")
+
+    class _Parser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.seg_attr_names: list[str] = []
+            self._in_var_select = False
+            self.option_values: list[str | None] = []
+
+        def handle_starttag(self, tag, attrs):
+            d = dict(attrs)
+            if tag == "span" and d.get("id") == "seg-0":
+                self.seg_attr_names = [name for name, _ in attrs]
+            if tag == "select" and d.get("id") == "variable":
+                self._in_var_select = True
+            if tag == "option" and self._in_var_select:
+                self.option_values.append(d.get("value"))
+
+        def handle_endtag(self, tag):
+            if tag == "select":
+                self._in_var_select = False
+
+    parser = _Parser()
+    parser.feed(html)
+
+    data_attrs = [a for a in parser.seg_attr_names if a.startswith("data-k-")]
+    assert len(data_attrs) == 1, parser.seg_attr_names
+    attr = data_attrs[0]
+    assert re.fullmatch(r"data-k-\d+-\d+", attr), attr
+    # No split leftover (e.g. a stray "stance" attribute from the space).
+    assert "stance" not in parser.seg_attr_names
+    var_index = attr.rsplit("-", 1)[1]
+    assert var_index in parser.option_values
+    # The custom colour still reaches the span attribute value.
+    assert "#12345666" in html
+
+
 def test_document_report_escapes_untrusted_segment_text(tmp_path):
     db, pv, doc, _segs, _coders = _mini_project(tmp_path)
     path = render_document_report(

@@ -14,6 +14,7 @@ import pytest
 from kodiak.i18n import t
 from kodiak.importers import get_importer
 from kodiak.importers.base import Document, ImportFehler, Importer
+from kodiak.importers.folder_utils import _build_iso, _extract_date, _compile_date_regex
 from kodiak.importers.txt_folder import TxtFolderImporter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -88,6 +89,35 @@ def test_invalid_datum_regex_missing_groups_raises(tmp_path: Path):
     with pytest.raises(ImportFehler) as exc:
         _load({"ordner": str(tmp_path), "datum_regex": bad}, tmp_path)
     assert str(exc.value) == t("error.folder_import.regex_ungueltig", regex=bad)
+
+
+# F10: an out-of-range calendar match is treated like a non-match (date=None),
+# never an impossible ISO string like '2024-13-45'.
+def test_build_iso_rejects_out_of_range_calendar():
+    assert _build_iso("2024", "13", "45") is None  # month 13 / day 45
+    assert _build_iso("2024", "00", "01") is None  # month 0
+    assert _build_iso("2024", "02", "30") is None  # Feb 30
+    assert _build_iso("2023", "02", "29") is None  # non-leap Feb 29
+    # Valid dates still normalize (with zero-padding).
+    assert _build_iso("2024", "2", "3") == "2024-02-03"
+    assert _build_iso("2024", "02", "29") == "2024-02-29"  # leap year
+
+
+def test_build_iso_rejects_non_numeric_groups():
+    assert _build_iso("x", "01", "01") is None
+
+
+def test_extract_date_out_of_range_stem_yields_none():
+    pattern = _compile_date_regex(_DATE_REGEX)
+    # Stem matches the regex but the calendar date is impossible.
+    assert _extract_date(pattern, "bericht_2024-13-45") is None
+    assert _extract_date(pattern, "bericht_2024-03-15") == "2024-03-15"
+
+
+def test_datum_regex_out_of_range_date_yields_none_end_to_end(tmp_path: Path):
+    _write(tmp_path / "bericht_2024-13-45.txt", "Inhalt")
+    docs = _load({"ordner": str(tmp_path), "datum_regex": _DATE_REGEX}, tmp_path)
+    assert docs[0].date is None
 
 
 # --------------------------------------------------------------------------- #
@@ -172,6 +202,25 @@ def test_metadaten_csv_bad_date_raises(tmp_path: Path):
     )
 
 
+# F11: an unreadable/malformed metadaten_csv raises a localized ImportFehler
+# rather than escaping as a raw pandas exception.
+def test_metadaten_csv_empty_file_raises_importfehler(tmp_path: Path):
+    _write(tmp_path / "a.txt", "x")
+    meta_csv = tmp_path / "meta.csv"
+    meta_csv.write_bytes(b"")  # 0-byte CSV -> pandas EmptyDataError
+    with pytest.raises(ImportFehler):
+        _load({"ordner": str(tmp_path), "metadaten_csv": str(meta_csv)}, tmp_path)
+
+
+def test_metadaten_csv_malformed_raises_importfehler(tmp_path: Path):
+    _write(tmp_path / "a.txt", "x")
+    meta_csv = tmp_path / "meta.csv"
+    # Unterminated quote -> pandas ParserError.
+    meta_csv.write_text('dateiname,titel\na.txt,"unterminated\n', encoding="utf-8")
+    with pytest.raises(ImportFehler):
+        _load({"ordner": str(tmp_path), "metadaten_csv": str(meta_csv)}, tmp_path)
+
+
 # --------------------------------------------------------------------------- #
 # encoding                                                                      #
 # --------------------------------------------------------------------------- #
@@ -181,6 +230,15 @@ def test_encoding_latin1(tmp_path: Path):
     path.write_text("Bürofläche schön", encoding="latin-1")
     docs = _load({"ordner": str(tmp_path), "encoding": "latin-1"}, tmp_path)
     assert docs[0].text == "Bürofläche schön"
+
+
+def test_utf8_bom_is_stripped(tmp_path: Path):
+    # Windows editors (Notepad) commonly write UTF-8 with a BOM; the BOM is
+    # markup, not document text, and must not leak into segments/exports.
+    path = tmp_path / "bom.txt"
+    path.write_bytes(b"\xef\xbb\xbfErster Satz.")
+    docs = _load({"ordner": str(tmp_path)}, tmp_path)
+    assert docs[0].text == "Erster Satz."
 
 
 def test_wrong_encoding_raises_lesefehler(tmp_path: Path):

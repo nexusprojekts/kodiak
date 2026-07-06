@@ -795,6 +795,21 @@ def test_m3_e2e_pilot_review_analyze(tmp_path, capsys):
     pl = pd.read_csv(erg / "pruefliste.csv", dtype=str, keep_default_na=False)
     assert int((pl["stratum"] == "zufall").sum()) == 5  # min_n dominated
 
+    # F27: the dissens stratum is scoped to the ACTIVE pv (the main coding over
+    # all 20 segments), never the permuted reihenfolge-test pilot version (pv2).
+    zufall_ids = {int(s) for s in pl.loc[pl["stratum"] == "zufall", "segment_id"]}
+    dissens_ids = {int(s) for s in pl.loc[pl["stratum"] == "dissens", "segment_id"]}
+    db = Database(db_path)
+    try:
+        expected_dissens = workflow._dissent_segments(db, active_pv) - zufall_ids
+        permuted_dissens = workflow._dissent_segments(db, pv2) - zufall_ids
+    finally:
+        db.close()
+    assert dissens_ids == expected_dissens
+    # The two prompt versions genuinely scope different dissent sets, so this
+    # assertion fails against the pre-fix latest-by-template_text behaviour.
+    assert expected_dissens != permuted_dissens
+
     # --- fill the Prüfliste for two human coders and import -----------------
     pl["haltung"] = "1"
     pl["fokus"] = "produktivitaet"
@@ -987,7 +1002,7 @@ def _fill_m4_pruefliste(pl: pd.DataFrame) -> pd.DataFrame:
     return pl
 
 
-def test_m4_e2e_filter_review_analyze(tmp_path):
+def test_m4_e2e_filter_review_analyze(tmp_path, capsys):
     """One flow: import → segment → filter → code → review → analyze (mock).
 
     Exercises the full M4 surface — two-stage relevance filter, the three review
@@ -1053,7 +1068,14 @@ def test_m4_e2e_filter_review_analyze(tmp_path):
     )
 
     # --- analyze: FN estimate + time series + methods report + log audit -------
+    capsys.readouterr()  # clear buffered output from the earlier CLI stages
     assert cli.main(["analyze", *proj]) == 0
+
+    # F21: the "Exports written" console block lists the zeitreihe Parquet twin
+    # (parity with the datensatz/datensatz_wide twins), not only zeitreihe.csv.
+    exports_block = capsys.readouterr().out.split(t("cli.analyze.exports_written"))[1]
+    assert "zeitreihe.csv" in exports_block
+    assert "zeitreihe.parquet" in exports_block
 
     rel = _load_rel(root)
     fv = rel["filter_validierung"]

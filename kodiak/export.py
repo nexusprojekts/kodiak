@@ -178,6 +178,11 @@ def export_wide(
     var_names = [v.name for v in codebuch.variablen]
     typ_by_var = {v.name: v.typ for v in codebuch.variablen}
 
+    # The consensus (``konsens__<var>``) is computed over the LLM coders only,
+    # mirroring aggregate._consensus_per_segment / the time series (plan §8.8);
+    # a human countersample vote must never move the model consensus.
+    llm_coder_ids = {int(r["id"]) for r in db.list_coders() if r["type"] == "llm"}
+
     # Collect valid, repeat_index==0 codings of this prompt version.
     cell: dict[tuple[int, int, str], str | None] = {}
     seg_var_values: dict[tuple[int, str], list[str]] = {}
@@ -196,7 +201,9 @@ def export_wide(
         val = c["value"]
         cell[(sid, cid, var)] = val
         coder_ids_present.add(cid)
-        if val is not None:
+        # Consensus population: LLM codings only (human votes render as their own
+        # per-coder columns but never enter konsens__<var>).
+        if cid in llm_coder_ids and val is not None:
             seg_var_values.setdefault((sid, var), []).append(val)
 
     coder_ids_sorted = sorted(coder_ids_present)

@@ -801,6 +801,10 @@ def _init_models_struct(config: Config) -> dict:
             base_url=m.base_url or "",
             key_env=m.key_env or "",
             temperature=float(m.temperature),
+            # seed is carried verbatim (int or None) so a per-model seed — incl.
+            # a deliberate None that disables the fixed seed — survives a form
+            # save instead of being reset to the default 42 (plan §8.4).
+            seed=m.seed,
             max_parallel=int(m.max_parallel),
             preis_prompt=float(m.preis_prompt_eur_pro_1k or 0.0),
             preis_completion=float(m.preis_completion_eur_pro_1k or 0.0),
@@ -815,8 +819,9 @@ def _blank_model(struct: dict) -> dict:
     struct["_next"] += 1
     return {
         "id": mid, "name": "", "provider": _PROVIDERS[0], "modell_id": "",
-        "base_url": "", "key_env": "", "temperature": 0.0, "max_parallel": 4,
-        "preis_prompt": 0.0, "preis_completion": 0.0, "aktiv": True,
+        "base_url": "", "key_env": "", "temperature": 0.0, "seed": 42,
+        "max_parallel": 4, "preis_prompt": 0.0, "preis_completion": 0.0,
+        "aktiv": True,
     }
 
 
@@ -909,6 +914,7 @@ def _build_modell(m: dict) -> ModellConfig:
         base_url=(m["base_url"] or None) if m["provider"] == "openai_compatible" else None,
         key_env=m["key_env"] or None,
         temperature=m["temperature"],
+        seed=m.get("seed", 42),
         max_parallel=m["max_parallel"],
         preis_prompt_eur_pro_1k=m["preis_prompt"] or None,
         preis_completion_eur_pro_1k=m["preis_completion"] or None,

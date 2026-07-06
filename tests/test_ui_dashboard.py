@@ -37,6 +37,7 @@ from kodiak.config import (
 )
 from kodiak.db import Database
 from kodiak.i18n import t
+from kodiak.prompts import render_template_text
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _EXAMPLES = _REPO_ROOT / "examples"
@@ -202,6 +203,29 @@ def _run_mock_coding(at: AppTest) -> None:
     at.run()
 
 
+def _dashboard_foreign_run_driver(root_str, key, foreign_db, model_name):
+    """Seed a run bag tagged for a FOREIGN project, then render this dashboard."""
+    import threading
+    from pathlib import Path
+
+    import streamlit as st
+
+    from kodiak.config import project_paths
+    from kodiak.ui import dashboard
+
+    if key not in st.session_state:
+        thread = threading.Thread(target=lambda: None)
+        thread.start()
+        thread.join()  # finished stub thread
+        bag = {"thread": thread, "result_holder": {}, "project": foreign_db}
+        if key == "code_run":
+            bag["progress_dict"] = {model_name: None}
+        else:
+            bag["progress_holder"] = {"snapshot": None}
+        st.session_state[key] = bag
+    dashboard.render(project_paths(Path(root_str)))
+
+
 # --------------------------------------------------------------------------- #
 # Tests
 # --------------------------------------------------------------------------- #
@@ -279,6 +303,79 @@ def test_review_card_shows_status_and_nav(tmp_path, monkeypatch):
     assert t("ui.dashboard.review.zur_seite") in captions, captions
     infos = [i.value for i in at.info]
     assert t("ui.pages.review") in infos, infos
+
+
+def _seed_human_and_shadow_pvs(paths) -> tuple[int, int]:
+    """Seed human codings under the MAIN pv, plus two higher-id shadow pvs that
+    hold only LLM codings: a paraphrase pv (different template_text, like the
+    stability module) and a permuted-pilot pv (same template_text, different
+    codebook). Returns the expected (n_codings, n_coders) for the review card.
+    """
+    db = Database(paths.db)
+    db.init_schema()
+    try:
+        codebuch_raw = paths.codebuch_yaml.read_text(encoding="utf-8")
+        main_pv = workflow.ensure_prompt_version(db, codebuch_raw)
+        seg_ids = [int(r["id"]) for r in db.iter_segments()]
+
+        def _code(coder_id, pv, seg_id, value):
+            run_id = db.create_run(coder_id=coder_id, prompt_version_id=pv)
+            db.finish_run(run_id, status="ok", stats={})
+            db.insert_coding(
+                segment_id=seg_id, coder_id=coder_id, run_id=run_id,
+                prompt_version_id=pv, variable="haltung", value=value,
+                quotes=[], rationale=None, raw_response="", valid=True,
+                error=None, repeat_index=0,
+            )
+
+        # Two human coders under the main pv: anna (2 codings) + bob (1 coding).
+        anna = db.get_or_create_coder(type="human", name="anna")
+        bob = db.get_or_create_coder(type="human", name="bob")
+        _code(anna, main_pv, seg_ids[0], "1")
+        _code(anna, main_pv, seg_ids[1], "1")
+        _code(bob, main_pv, seg_ids[0], "0")
+
+        # Higher-id shadow pvs (created AFTER the main pv → larger ids), each with
+        # an LLM coding only. Unfiltered latest_prompt_version_id() would return
+        # one of these and make the review card report zero human progress.
+        para_pv = db.get_or_create_prompt_version(
+            hash="paraphrase-shadow", template_text="different scaffold text",
+            codebook_yaml=codebuch_raw,
+        )
+        pilot_pv = db.get_or_create_prompt_version(
+            hash="permuted-pilot-shadow", template_text=render_template_text(),
+            codebook_yaml=codebuch_raw + "\n# permuted category order\n",
+        )
+        llm = db.get_or_create_coder(type="llm", name="mock-a")
+        _code(llm, para_pv, seg_ids[0], "0")
+        _code(llm, pilot_pv, seg_ids[0], "0")
+
+        assert db.latest_prompt_version_id() > main_pv  # a shadow pv is newest
+        return 3, 2
+    finally:
+        db.close()
+
+
+def test_review_card_counts_human_codings_despite_shadow_pvs(tmp_path, monkeypatch):
+    """F06: the review card reports human progress under the pv the ANALYSIS uses
+    (active codebook hash), not the unfiltered latest — so a stability paraphrase
+    pv or a permuted-pilot pv (both higher id) must not make it report 0/0."""
+    monkeypatch.chdir(tmp_path)
+    paths = _prepare_project(tmp_path)
+    n_expected, k_expected = _seed_human_and_shadow_pvs(paths)
+
+    at = AppTest.from_function(
+        _dashboard_driver, default_timeout=30, args=(str(paths.root),)
+    )
+    at.run()
+    assert not at.exception
+
+    captions = [c.value for c in at.caption]
+    assert (
+        t("ui.dashboard.review.status", n=n_expected, k=k_expected) in captions
+    ), captions
+    # The regression symptom (zero human progress) must not appear.
+    assert t("ui.dashboard.review.status", n=0, k=0) not in captions, captions
 
 
 def test_mock_coding_run_writes_codings(tmp_path, monkeypatch):
@@ -426,6 +523,50 @@ def test_filter_card_mock_run_decides_segments_and_shows_done(tmp_path, monkeypa
         assert not at.exception
         successes = [s.value for s in at.success]
     assert expected in successes, (successes, [e.value for e in at.error])
+
+
+# --------------------------------------------------------------------------- #
+# F20 — a background run bag from another project must not surface here
+# --------------------------------------------------------------------------- #
+def test_code_run_from_other_project_is_ignored(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = _prepare_project(tmp_path)  # 20 segments, two mock models
+    foreign_db = str(tmp_path / "projekte" / "other" / "projekt.db")
+
+    at = AppTest.from_function(
+        _dashboard_foreign_run_driver,
+        default_timeout=30,
+        args=(str(paths.root), "code_run", foreign_db, "MODEL_FROM_A"),
+    )
+    at.run()
+    assert not at.exception
+
+    # B's coding card shows the start/resume button (fell through the guard),
+    # never A's per-model progress caption.
+    assert _by_key(at.button, "dash_code_start") is not None
+    rendered = " ".join(c.value for c in at.caption) + " ".join(
+        m.value for m in at.markdown
+    )
+    assert "MODEL_FROM_A" not in rendered
+    # The foreign bag is left intact so A's own dashboard can resume polling.
+    assert at.session_state["code_run"]["project"] == foreign_db
+
+
+def test_filter_run_from_other_project_is_ignored(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = _prepare_filter_project(tmp_path)  # relevance filter active
+    foreign_db = str(tmp_path / "projekte" / "other" / "projekt.db")
+
+    at = AppTest.from_function(
+        _dashboard_foreign_run_driver,
+        default_timeout=30,
+        args=(str(paths.root), "filter_run", foreign_db, "MODEL_FROM_A"),
+    )
+    at.run()
+    assert not at.exception
+
+    assert _by_key(at.button, "dash_filter_start") is not None
+    assert at.session_state["filter_run"]["project"] == foreign_db
 
 
 def test_settings_tab_save_writes_config(tmp_path, monkeypatch):

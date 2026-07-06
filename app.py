@@ -142,6 +142,10 @@ def _render_project_picker() -> None:
     # reflected here instead of being shadowed by stored widget state.
     choice = st.selectbox(t("ui.sidebar.project"), options, index=index)
     if choice == new_entry:
+        # Leaving a project for the "new project" sentinel must also drop the
+        # previous project's form/position/result state (same as a real switch).
+        if st.session_state.get("projekt") is not None:
+            state.clear_project_state()
         st.session_state["projekt"] = None
     else:
         state.set_project(choice)

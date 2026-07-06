@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 import threading
 import time
 import unicodedata
@@ -837,6 +838,20 @@ def _item_cost(
     return cost
 
 
+def _estimate_call_tokens(prompt: Prompt, raw: str | None, n_calls: int) -> tuple[int, int]:
+    """Fallback (prompt, completion) token estimate from characters/4 (plan §8.4).
+
+    Used for runtime cost accounting when a priced provider returns a completion
+    without token usage, so ``total_kosten`` still grows and the
+    ``kostenlimit_eur`` runtime stop can fire. Multiplied by ``n_calls`` to cover
+    content-retries within the item.
+    """
+    n = max(1, n_calls)
+    est_prompt = int((len(prompt.system) + len(prompt.user)) / 4 * n)
+    est_completion = int(len(raw or "") / 4 * n)
+    return est_prompt, est_completion
+
+
 def run_coding(
     db: Database,
     config: Config,
@@ -982,6 +997,7 @@ def run_coding(
         stats_lock = threading.Lock()
         stop_event = threading.Event()  # cost limit reached
         provider_fail_event = threading.Event()  # provider outage -> pause model
+        usage_estimated_event = threading.Event()  # provider omitted token usage
 
         def worker(item: WorkItem) -> None:
             nonlocal total_kosten
@@ -1047,9 +1063,27 @@ def run_coding(
                     "invalide_variablen": invalide,
                 }
             )
-            cost = _item_cost(
-                effective, call_info["tokens_prompt"], call_info["tokens_completion"]
+            tok_prompt = call_info["tokens_prompt"]
+            tok_completion = call_info["tokens_completion"]
+            # Cost-limit hardening (plan §8.4): a priced provider that returns no
+            # token usage would leave cost at 0, silently disabling the runtime
+            # kostenlimit stop. Fall back to a characters/4 estimate so the cap
+            # stays active; the mock short-circuit in _item_cost is untouched.
+            priced = bool(
+                effective.preis_prompt_eur_pro_1k
+                or effective.preis_completion_eur_pro_1k
             )
+            if (
+                effective.provider != "mock"
+                and priced
+                and (tok_prompt + tok_completion) == 0
+                and call_info["raw"]
+            ):
+                tok_prompt, tok_completion = _estimate_call_tokens(
+                    prompt, call_info["raw"], call_info["n_calls"]
+                )
+                usage_estimated_event.set()
+            cost = _item_cost(effective, tok_prompt, tok_completion)
             with stats_lock:
                 stats["n_calls"] += call_info["n_calls"]
                 stats["tokens"] += call_info["tokens"]
@@ -1120,6 +1154,13 @@ def run_coding(
             else:
                 status = "ok"
             db.finish_run(run_id, status=status, stats=stats)
+            if usage_estimated_event.is_set():
+                # One warning per model/run: the cost figure is an estimate but
+                # the kostenlimit stop stayed active (see the worker fallback).
+                print(
+                    t("warn.coding.usage_missing_estimated", model=modell_name),
+                    file=sys.stderr,
+                )
         except Exception:
             # Unexpected worker failure (e.g. raising progress callback, sqlite
             # I/O error): mark the run errored with partial stats, then re-raise.

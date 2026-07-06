@@ -63,4 +63,4 @@ Issues = "https://github.com/nexusprojekts/kodiak/issues"
 packages = ["kodiak", "kodiak.importers", "kodiak.ui"]
 
 [tool.setuptools.package-data]
-kodiak = ["templates/*.j2"]
+kodiak = ["templates/*.j2", "examples/*.yaml"]

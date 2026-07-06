@@ -361,6 +361,31 @@ def test_step4_mehrfach_skips_existing_and_duplicate_names(tmp_path, monkeypatch
 
 
 # --------------------------------------------------------------------------- #
+# Step 5 — per-model seed round-trips through the form struct (F07)
+# --------------------------------------------------------------------------- #
+def test_models_form_preserves_seed_none_and_custom():
+    """`_init_models_struct` + `_build_modell` must not reset a per-model seed.
+
+    Before the fix the form never read/wrote `seed`, so submitting step 5 reset
+    ANY per-model seed (incl. a deliberate None that disables the fixed seed)
+    back to the default 42.
+    """
+    from kodiak.ui import forms
+
+    cfg = cfgmod.Config(
+        projekt=cfgmod.ProjektConfig(name="p"),
+        modelle=[
+            cfgmod.ModellConfig(name="a", provider="mock", seed=None),
+            cfgmod.ModellConfig(name="b", provider="mock", seed=7),
+            cfgmod.ModellConfig(name="c", provider="mock"),  # default 42
+        ],
+    )
+    struct = forms._init_models_struct(cfg)
+    rebuilt = [forms._build_modell(m) for m in struct["modelle"]]
+    assert [m.seed for m in rebuilt] == [None, 7, 42]
+
+
+# --------------------------------------------------------------------------- #
 # Language switch
 # --------------------------------------------------------------------------- #
 def test_language_de_renders_german_label(tmp_path, monkeypatch):

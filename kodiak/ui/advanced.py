@@ -168,6 +168,10 @@ def _run_controls(
     fresh pass without the stale "run in progress" banner.
     """
     run_state = st.session_state.get(_RUN_KEY)
+    # Ignore a run bag owned by a different project (switched mid-run): show the
+    # start button here but leave the foreign bag intact for its own page.
+    if run_state is not None and run_state.get("project") != str(paths.db):
+        run_state = None
 
     if run_state is None:
         if not st.button(t("ui.advanced.stab_start"), key="adv_stab_start"):
@@ -240,6 +244,7 @@ def _start_stability_thread(
         "thread": thread,
         "progress_dict": progress_dict,
         "result_holder": result_holder,
+        "project": str(paths.db),
     }
 
 
